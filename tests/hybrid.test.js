@@ -212,3 +212,16 @@ test('dynamic signal engine: continuous casualty scaling, smooth exponential dec
     assert.ok(high.percentile >= 90 && high.percentile <= 100);
     assert.equal(cold.percentile, null);
 });
+
+test('curateBrief strips embedded RSS title prefixes and avoids repeating the headline', () => {
+    const raw = [{
+        title: "Kuwait summons Iranian ambassador over 'continuing attacks'",
+        snippet: "Kuwait summons Iranian ambassador over 'continuing attacks' Kuwait has summoned Iran's ambassador and handed him a protest note over \"continuing Iranian attacks\", the Kuwaiti foreign ministry said on Friday.",
+        url: 'https://news.example/kuwait',
+        pubDate: now,
+        language: 'English',
+    }];
+    const sit = runPipeline(raw, { now }).situations[0];
+    assert.equal(sit.brief, 'Kuwait has summoned Iran\'s ambassador and handed him a protest note over "continuing Iranian attacks", the Kuwaiti foreign ministry said on Friday.');
+    assert.equal((sit.brief.match(/summon/gi) || []).length, 1);
+});

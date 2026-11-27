@@ -79,8 +79,23 @@ function trimExcerpt(text, start, end) {
     if (e < text.length) { const prevSpace = text.lastIndexOf(' ', e); if (prevSpace > end - 20) e = prevSpace; }
     return (s > 0 ? '…' : '') + text.slice(s, e).trim() + (e < text.length ? '…' : '');
 }
+function stripLeadingTitle(title, snippet) {
+    if (!title || !snippet) return snippet || '';
+    const words = title.toLowerCase().match(/[a-z0-9]+/g);
+    if (!words || words.length < 3) return snippet;
+    const pattern = words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^a-z0-9]+');
+    return snippet.replace(new RegExp(`^[^a-z0-9]*${pattern}[^a-z0-9]*`, 'i'), '').trim();
+}
+function headlineCoverage(headline, sentence) {
+    const h = new Set(tokens(headline).filter(w => w.length > 2 && !STOP_WORDS.has(w)));
+    if (!h.size) return 0;
+    const s = new Set(tokens(sentence).filter(w => w.length > 2 && !STOP_WORDS.has(w)));
+    const covered = [...h].filter(w => s.has(w)).length;
+    return covered / h.size;
+}
 function normalizeArticle(raw, now = new Date().toISOString()) {
-    const title = clean(raw.title || raw.name), snippet = clean(raw.snippet);
+    const title = clean(raw.title || raw.name);
+    const snippet = stripLeadingTitle(title, clean(raw.snippet));
     const url = canonicalUrl(raw.url || raw.link);
     let publisher = 'unknown';
     if (url) publisher = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
@@ -332,16 +347,20 @@ function curateBrief(group, representative) {
     const headline = representative.title || '';
     const candidates = [];
     for (const a of group) {
-        if (!a.snippet) continue;
-        const sentences = a.snippet.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(s => s.length >= 35 && s.length <= 240);
+        const cleaned = stripLeadingTitle(headline, a.snippet || '');
+        if (!cleaned) continue;
+        const sentences = cleaned.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(s => s.length >= 35 && s.length <= 260);
         for (const s of sentences) {
             if (BOILERPLATE_SENTENCE.test(s)) continue;
-            if (similarity(s, headline) >= 0.70) continue;
+            if (similarity(s, headline) >= 0.85) continue;
             candidates.push(s);
         }
     }
     const extra = candidates[0] || '';
     if (!extra) return headline;
+    // If the lead sentence already covers >=60% of the headline's content words and is longer,
+    // use it directly instead of repeating the headline before it.
+    if (extra.length > headline.length && headlineCoverage(headline, extra) >= 0.60) return extra;
     const sep = /[.!?]$/.test(headline) ? ' ' : '. ';
     return `${headline}${sep}${extra}`;
 }
