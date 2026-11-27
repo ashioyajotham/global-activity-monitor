@@ -13,7 +13,7 @@ const http = require('node:http');
 const { timingSafeEqual, createHash } = require('node:crypto');
 const { fetchAllNews } = require('./feeds');
 const { THEME_GROUPS, buildGeoQuery, buildDocQuery, parseGeoResponse, parseDocResponse } = require('./discovery');
-const { runPipeline, advanceAlerts, VERSION, WINDOW_MS, classify, normalizeArticle } = require('./pipeline');
+const { runPipeline, advanceAlerts, VERSION, WINDOW_MS, classify, normalizeArticle, rankNews } = require('./pipeline');
 const db = require('./db');
 const { geocodePlace, isEnabled: geocodingEnabled } = require('./geocoding');
 const { loadModel, predict, promotionAllowed } = require('./model');
@@ -59,7 +59,10 @@ async function fetchGdeltRequest(url, maxAttempts = 3) {
 }
 async function fetchGdelt() {
     const events = [], sources = [], providerResponses = [];
-    const requests = THEME_GROUPS.flatMap(theme => [{ theme, kind: 'geo' }, { theme, kind: 'doc' }]);
+    // Query DOC 2.0 only by default: geo-only mentions cannot establish situations in evidence-v1,
+    // and skipping GEO cuts GDELT rate-limit pressure in half.
+    const includeGeo = process.env.ENABLE_GDELT_GEO === '1';
+    const requests = THEME_GROUPS.flatMap(theme => includeGeo ? [{ theme, kind: 'doc' }, { theme, kind: 'geo' }] : [{ theme, kind: 'doc' }]);
     for (let i = 0; i < requests.length; i++) {
         const { theme, kind } = requests[i];
         try {
@@ -122,6 +125,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
             lastFetch:latest.recordedAt, health:{ ...latest.health, stale, news:newsHealth }, model: model ? { hash:model.hash, mode:promoted ? 'model' : 'shadow' } : null };
     }
     function broadcast(data) { if (wss) for (const c of wss.clients) if (c.readyState === 1) c.send(JSON.stringify(data)); }
+    function filteredNews() { return rankNews(news, latest.situations, now()).slice(0, 100); }
     async function refreshNews() {
         if (fetchingNews) return fetchingNews;
         fetchingNews = (async () => {
@@ -130,7 +134,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
                 const status = result.health.failed === 0 ? 'ok' : result.health.success ? 'partial' : 'failed';
                 newsHealth = { status,...result.health };
                 if (status !== 'failed') { news = result.items; newsFetchedAt = now(); }
-                broadcast({ type:'news_update', items:news.slice(0,100), replace:true, health:newsHealth, lastFetch:newsFetchedAt });
+                broadcast({ type:'news_update', items:filteredNews(), replace:true, health:newsHealth, lastFetch:newsFetchedAt });
             } catch (error) { newsHealth = { status:'failed', error:error.message }; }
         })().finally(() => { fetchingNews = null; });
         return fetchingNews;
@@ -185,7 +189,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
         return discovering;
     }
     app.get('/api/activities',(_,res) => res.json(envelope()));
-    app.get('/api/news',(_,res) => res.json({news:news.slice(0,100),health:newsHealth,lastFetch:newsFetchedAt}));
+    app.get('/api/news',(_,res) => res.json({news:filteredNews(),health:newsHealth,lastFetch:newsFetchedAt}));
     app.get('/api/health',(_,res) => res.json({status:envelope().source,pipelineVersion:VERSION,uptime:process.uptime(),lastFetch:latest.recordedAt}));
     app.get('/api/stats',(_,res) => res.json(db.getStats()));
     app.get('/api/trends',(_,res) => res.json({pipelineVersion:VERSION,trends:latest.situations.map(s => ({id:s.id,name:s.name,points:db.getTrend(s.id,1)}))}));
@@ -204,7 +208,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
             if (req.url !== '/ws' || !authenticated(req) || (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`)) { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
             wss.handleUpgrade(req,socket,head,ws => wss.emit('connection',ws,req));
         });
-        wss.on('connection',ws => ws.send(JSON.stringify({type:'init',...envelope(),news:news.slice(0,100)})));
+        wss.on('connection',ws => ws.send(JSON.stringify({type:'init',...envelope(),news:filteredNews()})));
     }, close() { if (wss) { for (const c of wss.clients) c.terminate(); wss.close(); } } };
 }
 async function start() {

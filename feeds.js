@@ -18,19 +18,22 @@ const parser = new RSSParser({
 
 
 // ═══════════════════════════════════════════════════════
-// FEED SOURCES — verified working as of 2025
+// FEED SOURCES — verified working feeds
 // ═══════════════════════════════════════════════════════
 
 const FEEDS = [
     // Major wire services / broadcasters
     { name: 'BBC World', url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
     { name: 'Al Jazeera', url: 'https://www.aljazeera.com/xml/rss/all.xml' },
-    { name: 'France 24', url: 'https://www.france24.com/en/rss' },
+    { name: 'The Guardian World', url: 'https://www.theguardian.com/world/rss' },
+    { name: 'NPR World', url: 'https://feeds.npr.org/1004/rss.xml' },
     { name: 'DW News', url: 'https://rss.dw.com/rdf/rss-en-all' },
+
+    // Humanitarian / crisis wire
+    { name: 'ReliefWeb', url: 'https://reliefweb.int/updates/rss.xml' },
 
     // Independent / investigative
     { name: 'The Intercept', url: 'https://theintercept.com/feed/?rss' },
-    { name: 'Counterpunch', url: 'https://www.counterpunch.org/feed/' },
     { name: 'Declassified UK', url: 'https://declassifieduk.org/feed/' },
     { name: 'The Grayzone', url: 'https://thegrayzone.com/feed/' },
     { name: 'Mint Press', url: 'https://www.mintpressnews.com/feed/' },
@@ -40,10 +43,6 @@ const FEEDS = [
     { name: 'Middle East Eye', url: 'https://www.middleeasteye.net/rss' },
     { name: 'RT World', url: 'https://www.rt.com/rss/news/' },
 ];
-
-// ═══════════════════════════════════════════════════════
-// SENTIMENT
-// ═══════════════════════════════════════════════════════
 
 // ═══════════════════════════════════════════════════════
 // FETCH ALL FEEDS
@@ -59,6 +58,10 @@ async function fetchAllNews() {
             const parsed = await parser.parseURL(feed.url);
             const items = (parsed.items || []).map(item => {
                 const title = cleanTitle(item.title || '');
+                const categories = (Array.isArray(item.categories) ? item.categories : [])
+                    .map(c => typeof c === 'string' ? c : (c && typeof c._ === 'string' ? c._ : ''))
+                    .map(c => cleanTitle(c))
+                    .filter(Boolean);
                 return {
                     title,
                     link: item.link || '',
@@ -66,7 +69,7 @@ async function fetchAllNews() {
                     pubDate: require('./pipeline').validDate(item.isoDate || item.pubDate),
                     language: 'English',
                     snippet: cleanTitle(item.contentSnippet || item.content || ''),
-
+                    categories,
                 };
             });
             results.success++;
@@ -108,16 +111,6 @@ async function fetchAllNews() {
 
 function cleanTitle(text) {
     return text.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().slice(0, 300);
-}
-
-function deduplicateByTitle(items) {
-    const seen = new Set();
-    return items.filter(item => {
-        const key = item.title.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim().slice(0, 50);
-        if (key.length < 10 || seen.has(key)) return false;
-        seen.add(key);
-        return true;
-    });
 }
 
 function timeAgo(date) {

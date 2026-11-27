@@ -1,8 +1,8 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {runPipeline,advanceAlerts,canonicalUrl,VERSION}=require('../pipeline');
-const {parseDocResponse,THEME_GROUPS,buildGeoQuery}=require('../discovery');
+const {runPipeline,advanceAlerts,canonicalUrl,rankNews,VERSION}=require('../pipeline');
+const {parseDocResponse,THEME_GROUPS,buildGeoQuery,buildDocQuery}=require('../discovery');
 const now='2026-09-23T12:00:00Z';
 const article=(title,source='one.example',other={})=>({title,url:`https://${source}/${encodeURIComponent(title)}`,pubDate:now,language:'English',...other});
 const floodA=()=>article('Kenya flooding triggers mass evacuation across the region');
@@ -82,4 +82,43 @@ test('canonical URLs remove tracking and reject unsafe schemes',()=>{
 });
 test('query builder groups OR expressions and quotes phrases',()=>{
     const q=new URL(buildGeoQuery('military operation OR missile')).searchParams.get('query');assert.equal(q,'("military operation" OR missile)');
+    const dq=new URL(buildDocQuery('military operation OR missile')).searchParams.get('query');assert.equal(dq,'("military operation" OR missile) sourcelang:english');
+});
+test('Phase 1 regressions: quantifiers, strikes, sports/corporate noise, opinion, cross-outlet clustering, and ranking',()=>{
+    // Quantifiers like "at least" between kill and count must score Armed Conflict 8, not Diplomacy 2
+    const gaza=run([article("Israeli attacks kill at least seven Palestinians across Gaza despite 'ceasefire'")]).articles[0];
+    assert.equal(gaza.classification.category,'Armed Conflict');
+    assert.equal(gaza.classification.score,8);
+
+    // Strikes with casualties must score Armed Conflict 8
+    const kyiv=run([article("Russia's strikes on Kyiv, Donetsk kill six after Trump-Zelenskyy talks")]).articles[0];
+    assert.equal(kyiv.classification.category,'Armed Conflict');
+    assert.equal(kyiv.classification.score,8);
+
+    // Sports and corporate cost-cutting must be rejected as irrelevant
+    const taekwondo=run([article('Refugee taekwondo athlete Al Hinide targets gold medal at Asian Games')]).articles[0];
+    assert.equal(taekwondo.classification.relevance,'irrelevant');
+    const vw=run([article('Germany news: VW to step up cost-cutting program')]).articles[0];
+    assert.equal(vw.classification.relevance,'irrelevant');
+
+    // Breaking news mentioning "could" in snippet must not be rejected as opinion
+    const modal=run([article('Kenya flooding forces mass evacuation','one.example',{snippet:'Officials warn water levels could rise overnight'})]).articles[0];
+    assert.equal(modal.classification.relevance,'relevant');
+
+    // Cross-outlet reports on the same country event (city vs country, different wording) should cluster and confirm
+    const clustered=run([
+        article("Pakistan's jailed former PM Imran Khan supporters face crackdown ahead of protest march",'dw.com'),
+        article("Pakistan cracks down ahead of protest march to free Imran Khan in Islamabad",'aljazeera.com'),
+    ]);
+    assert.equal(clustered.situations.length,1);
+    assert.equal(clustered.situations[0].evidenceState,'confirmed');
+    assert.equal(clustered.situations[0].region,'Islamabad');
+
+    // News river filters out irrelevant items and links relevant ones to their situation
+    const news=rankNews([
+        {title:'Refugee taekwondo athlete Al Hinide targets gold medal at Asian Games',link:'https://sports.example/1',pubDate:now},
+        {title:"Pakistan's jailed former PM Imran Khan supporters face crackdown ahead of protest march",link:'https://dw.com/1',pubDate:now},
+    ],clustered.situations,now);
+    assert.equal(news.length,1);
+    assert.equal(news[0].category,'Civil Unrest');
 });

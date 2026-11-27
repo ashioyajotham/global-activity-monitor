@@ -191,7 +191,7 @@
         </div>
     </header>
     <nav class="monitor-controls" aria-label="Monitor filters">
-        <label>Evidence <select id="evidenceFilter"><option value="confirmed">Confirmed</option><option value="developing">Developing</option><option value="all">All reports</option></select></label>
+        <label>Evidence <select id="evidenceFilter"><option value="all">All reports</option><option value="confirmed">Confirmed</option><option value="developing">Developing</option></select></label>
         <label>Category <select id="categoryFilter"><option value="all">All categories</option></select></label>
         <a href="/review">Review evidence</a><button id="enableNotifications">Enable alerts</button>
         <span id="healthSummary" role="status">Waiting for first scan</span>
@@ -274,7 +274,6 @@
 
     const svg = d3.select('#mapSvg');
     const mapGroup = svg.select('#mapGroup');
-    const connectionsG = document.getElementById('connections');
     const dotsG = document.getElementById('dots');
     const tooltip = document.getElementById('tooltip');
     const sidePanel = document.getElementById('sidePanel');
@@ -358,15 +357,12 @@
         return { x: coords[0], y: coords[1] };
     }
 
-    function haversineKm(lat1,lng1,lat2,lng2){const R=6371,dLat=(lat2-lat1)*Math.PI/180,dLng=(lng2-lng1)*Math.PI/180,a=Math.sin(dLat/2)**2+Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLng/2)**2;return R*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a))}
-
     // ═══════════════════════════════════════════════════
     // RENDER ACTIVITIES ON MAP
     // ═══════════════════════════════════════════════════
 
     function renderActivities(acts) {
         dotsG.innerHTML = '';
-        connectionsG.innerHTML = '';
         activityStrip.innerHTML = '';
 
         const evidence=document.getElementById('evidenceFilter').value, category=document.getElementById('categoryFilter').value;
@@ -446,10 +442,20 @@
         items.forEach((item, i) => {
             const el = document.createElement('div');
             el.className = 'news-item ' + (item.isBreaking ? 'breaking' : '');
-            el.style.animationDelay = i * 0.05 + 's';
-            el.innerHTML = '<div class="news-item-meta"><span class="news-item-source">'+escapeHtml(item.source)+'</span><span class="news-item-dot">●</span><span class="news-item-time">'+escapeHtml(evidenceAge(item.pubDate))+'</span></div><div class="news-item-title">'+escapeHtml(item.title)+'</div>';
-            el.addEventListener('click', () => { const url=safeLink(item.link); if (url) window.open(url, '_blank','noopener,noreferrer'); });
-            keyboardClick(el,()=>{const url=safeLink(item.link);if(url)window.open(url,'_blank','noopener,noreferrer');});
+            el.style.animationDelay = Math.min(i, 15) * 0.03 + 's';
+            const tags = [item.category, item.score ? item.score + '/10' : null].filter(Boolean)
+                .map(t => '<span class="news-region-tag">' + escapeHtml(t) + '</span>').join('');
+            el.innerHTML = '<div class="news-item-meta"><span class="news-item-source">'+escapeHtml(item.source)+'</span><span class="news-item-dot">●</span><span class="news-item-time">'+escapeHtml(evidenceAge(item.pubDate))+'</span></div><div class="news-item-title">'+escapeHtml(item.title)+'</div>' + (tags ? '<div class="news-item-regions">'+tags+'</div>' : '');
+            const openItem = () => {
+                if (item.situationId) {
+                    const sit = activities.find(a => a.id === item.situationId);
+                    if (sit) { openPanel(sit); return; }
+                }
+                const url = safeLink(item.link || item.url);
+                if (url) window.open(url, '_blank', 'noopener,noreferrer');
+            };
+            el.addEventListener('click', openItem);
+            keyboardClick(el, openItem);
             frag.appendChild(el);
         });
         if (append) newsFeed.insertBefore(frag, newsFeed.firstChild); else newsFeed.appendChild(frag);

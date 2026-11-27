@@ -22,9 +22,16 @@ function validDate(value) {
     const time = Date.parse(value);
     return Number.isFinite(time) ? new Date(time).toISOString() : null;
 }
-function similarity(a, b) {
-    const stop = new Set(['the','a','an','in','on','of','to','and','for','with','at','as','by','is','after','says']);
-    const x = new Set(tokens(a).filter(w => !stop.has(w))), y = new Set(tokens(b).filter(w => !stop.has(w)));
+const STOP_WORDS = new Set([
+    'the','a','an','in','on','of','to','and','for','with','at','as','by','is','are','was','were','be','been',
+    'after','says','said','say','from','over','into','amid','that','this','its','it','has','have','had','will',
+    'new','news','report','reports','video','watch','live','updates','latest','today','now','their','his','her',
+    'they','who','what','why','how','more','than','about','under','between','against','before','during','through',
+]);
+function similarity(a, b, exclude = []) {
+    const excluded = new Set(exclude.map(w => w.toLowerCase()));
+    const x = new Set(tokens(a).filter(w => w.length > 2 && !STOP_WORDS.has(w) && !excluded.has(w)));
+    const y = new Set(tokens(b).filter(w => w.length > 2 && !STOP_WORDS.has(w) && !excluded.has(w)));
     const overlap = [...x].filter(w => y.has(w)).length;
     return x.size && y.size ? overlap / Math.sqrt(x.size * y.size) : 0;
 }
@@ -77,16 +84,18 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
     // A mention is a location candidate, not a verified incident location.
     const specific = candidate && candidate.specificity > 1;
     const validCoords = Number.isFinite(raw.lat) && Number.isFinite(raw.lng) && Math.abs(raw.lat) <= 90 && Math.abs(raw.lng) <= 180;
+    const categories = Array.isArray(raw.categories) ? raw.categories.map(c => clean(c).toLowerCase()).filter(Boolean) : [];
     return {
         id: hash(url || `${publisher}:${title.toLowerCase()}`), url, title, snippet, publisher,
         source: raw.source || publisher, language: raw.language || (raw._isDoc ? 'unknown' : 'English'),
         publishedAt: validDate(raw.publishedAt || raw.pubDate), observedAt: validDate(raw.observedAt) || now,
         ingestedAt: now, provenance: [raw._isGdelt ? 'gdelt-geo' : raw._isDoc ? 'gdelt-doc' : 'rss'],
-        retrievalThemes: raw._themeId ? [raw._themeId] : [],
+        retrievalThemes: raw._themeId ? [raw._themeId] : [], categories,
         geoOnly: !!raw._isGdelt, countries: countries.map(c => c.code).sort(),
         eventFrame: frame,
         location: candidate ? {
             country: candidate.code, name: specific ? candidate.matchedTerm : candidate.name,
+            countryName: candidate.name, specificity: candidate.specificity || 1,
             lat: specific && raw._geocoded && validCoords ? raw.lat : candidate.lat,
             lng: specific && raw._geocoded && validCoords ? raw.lng : candidate.lng,
             precision: specific && raw._geocoded && validCoords ? 'place-candidate' : 'country-approximate',
@@ -94,39 +103,54 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
     };
 }
 const patterns = {
-    sports: /\b(football|soccer|world cup|champions league|premier league|cricket|rugby|tennis|basketball|olympic|olympics|tournament|goalkeeper|hat.trick|playoffs)\b/i,
-    entertainment: /\b(box office|celebrity|album|movie review|film review|horoscope|video game|esports|grammy|oscars?)\b/i,
+    sports: /\b(football|soccer|world cup|champions league|premier league|cricket|rugby|tennis|basketball|olympic|olympics|tournament|goalkeeper|hat.trick|playoffs|taekwondo|gold medal|silver medal|bronze medal|asian games|commonwealth games|world championships?|athletics|boxing|formula 1|f1|grand prix|nba|nfl|nhl|mlb|ufc|golf|marathon|athlete|coach|striker|midfielder|quarterback|matchday|fifa|uefa)\b/i,
+    entertainment: /\b(box office|celebrity|album|movie review|film review|horoscope|video game|esports|grammy|oscars?|emmys?|bafta|cinema|netflix|trailer|soundtrack|bestseller|memoir|biography|wild man of cinema)\b/i,
+    corporate: /\b(cost-cutting|quarterly earnings|shareholders?|stock price|ipo|merger|acquisition|layoffs?|dividend|revenue forecast|upi charges|auto\s?maker|car\s?maker)\b/i,
     historical: /\b(anniversary|commemorat\w*|on this day|in (?:19\d\d|20[01]\d)|history of|historical|decades ago)\b/i,
-    opinion: /\b(opinion|editorial|could|might|hypothetical|simulation|exercise|film|novel)\b/i,
+    opinion: /\b(opinion|editorial|hypothetical|simulation|fictional|novel|commentary|op-ed)\b/i,
+    opinionTitle: /^(opinion|editorial|comment|analysis|letters?|review|podcast|what the media)\b/i,
+    noisePath: /\/(sport|sports|football|soccer|entertainment|culture|lifestyle|arts|travel|food|film|music|business|autos)\//i,
+    opinionPath: /\/(opinion|commentisfree|editorial|op-ed|letters)\//i,
+    noiseCategory: /^(sport|sports|football|soccer|entertainment|culture|lifestyle|arts|travel|food|film|music|autos)$/i,
 };
+const NUM = '(?:(?:at\\s+least|more\\s+than|over|up\\s+to|nearly|about|around|some)\\s+)?(?:\\d{1,6}|one|two|three|four|five|six|seven|eight|nine|ten|dozens?|scores?|hundreds?|thousands?)';
 const RULES = [
-    ['Armed Conflict', 8, /\b(attacks?|strikes?|invades?|invaded|bombed|shell(?:ed|ing)?)\b[^.!?]{0,70}\b(?:\d{1,6}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:people\s+)?(?:killed|dead|deaths?|injured|wounded)\b/i],
-    ['Armed Conflict', 8, /\b(attacks?|strikes?|invades?|invaded|bombed|shell(?:ed|ing)?)\b[^.!?]{0,70}\b(?:kill|kills|killed)\s+(?:\d{1,6}|one|two|three|four|five|six|seven|eight|nine|ten)\b/i],
-    ['Armed Conflict', 8, /\b(\d{1,6})\s+(?:people\s+)?(?:killed|dead|deaths?|injured|wounded)\b[^.!?]{0,70}\b(attacks?|strikes?|invades?|invaded|bombed|shell(?:ed|ing)?)\b/i],
+    ['Armed Conflict', 8, new RegExp(`\\b(attacks?|attacked|strikes?|struck|invades?|invaded|bombed|shell(?:ed|ing)?)\\b[^.!?]{0,70}\\b${NUM}\\s+(?:people\\s+|palestinians\\s+|civilians\\s+|soldiers\\s+|troops\\s+)?(?:killed|dead|deaths?|injured|wounded)\\b`, 'i')],
+    ['Armed Conflict', 8, new RegExp(`\\b(attacks?|attacked|strikes?|struck|invades?|invaded|bombed|shell(?:ed|ing)?)\\b[^.!?]{0,70}\\b(?:kill|kills|killed|leave|leaves|left)\\s+${NUM}(?:\\s+(?:people|palestinians|civilians|soldiers|troops))?(?:\\s+(?:dead|killed|wounded|injured))?\\b`, 'i')],
+    ['Armed Conflict', 8, new RegExp(`\\b${NUM}\\s+(?:people\\s+|palestinians\\s+|civilians\\s+|soldiers\\s+)?(?:killed|dead|deaths?|injured|wounded)\\b[^.!?]{0,70}\\b(attacks?|attacked|strikes?|struck|invades?|invaded|bombed|shell(?:ed|ing)?)\\b`, 'i')],
     ['Humanitarian Crisis', 8, /\b(famine (?:declared|confirmed)|widespread starvation|mass displacement|humanitarian catastrophe)\b/i],
     ['Armed Conflict', 8, /\b(full.scale invasion|sustained (?:airstrikes|shelling|bombardment)|massacre|mass casualties)\b/i],
     ['Disaster', 8, /\b(catastrophic (?:flooding|earthquake|wildfire)|widespread devastation)\b/i],
-    ['Armed Conflict', 5, /\b(attack(?:s|ed)?|airstrikes?|shelling|bombing|armed clashes|gunfire|missile (?:attack|strike)|troops (?:invade|invaded)|bomb (?:attack|explodes|exploded))\b/i],
+    ['Armed Conflict', 5, /\b(attack(?:s|ed)?|airstrikes?|shelling|bombing|armed clashes|gunfire|missile (?:attack|strike)|drone (?:attack|strike)|strikes?\s+(?:on|in|hit|target|against)|precision munitions|troops (?:invade|invaded)|bomb (?:attack|explodes|exploded))\b/i],
     ['Disaster', 5, /\b(earthquake|tsunami|wildfire|flooding|floods?|mass evacuation|state of emergency)\b/i],
     ['Humanitarian Crisis', 5, /\b(refugees?|displaced|displacement|famine|humanitarian (?:crisis|emergency))\b/i],
     ['Civil Unrest', 5, /\b(violent (?:protests|clashes)|riots?|military coup|coup attempt)\b/i],
-    ['Military Operations', 2, /\b(troops deployed|military deployment|military operation|missile test|nuclear weapon|uranium enrichment)\b/i],
-    ['Civil Unrest', 2, /\b(protests?|protesters|demonstrations?|general strike)\b/i],
+    ['Military Operations', 2, /\b(troops deployed|military deployment|military operation|missile test|nuclear weapon|uranium enrichment|warships?)\b/i],
+    ['Civil Unrest', 2, /\b(protests?|protesters|demonstrations?|general strike|cracks? down|cracking down)\b/i],
     ['Diplomacy', 2, /\b(sanctions|embargo|ceasefire|peace talks|diplomatic|treaty|ambassador)\b/i],
 ];
 function classify(article) {
-    const text = `${article.title}. ${article.snippet}`;
+    const title = article.title || '';
+    const text = `${title}. ${article.snippet || ''}`;
     const result = { relevance: 'uncertain', category: null, score: null, evidence: [], reasons: [], version: VERSION };
     if (article.geoOnly) return { ...result, reasons: ['location-mention-only'] };
     if (!/^(english|en)$/i.test(article.language)) return { ...result, reasons: ['unsupported-language'] };
-    if (patterns.historical.test(text) || patterns.opinion.test(text)) return { ...result, reasons: ['historical-hypothetical-or-opinion'] };
-    const negated = /\b(no|not|without|denied|denies|averted|false)\b[^.!?]{0,55}\b(casualties|killed|attack|airstrike|bombing|shelling|invasion|massacre|famine|earthquake|emergency)\b/i.test(text);
-    const matches = RULES.map(([category, score, re]) => ({ category, score, match: text.match(re) })).filter(r => r.match);
     const literalEmergency = /\b(killed|injured|evacuat\w*|bomb (?:exploded|explodes)|gunfire|police fired|state of emergency)\b/i.test(text);
     const civicContext = /\b(protest(?:s|ers)? (?:against|over)|boycott (?:over|against)|sanctions|diplomatic)\b/i.test(text);
-    if ((patterns.sports.test(text) || patterns.entertainment.test(text)) && !literalEmergency && !civicContext) {
+    const hasNoiseCategory = (article.categories || []).some(c => patterns.noiseCategory.test(c));
+    const hasNoiseUrl = patterns.noisePath.test(article.url || '');
+    if ((patterns.sports.test(text) || patterns.entertainment.test(text) || hasNoiseCategory || hasNoiseUrl) && !literalEmergency && !civicContext) {
         return { ...result, relevance: 'irrelevant', reasons: ['routine-sports-or-entertainment'] };
     }
+    if (patterns.corporate.test(text) && !literalEmergency) {
+        return { ...result, relevance: 'irrelevant', reasons: ['routine-business-or-lifestyle'] };
+    }
+    if (patterns.historical.test(text) || patterns.opinion.test(title) || patterns.opinionTitle.test(title) || patterns.opinionPath.test(article.url || '')) {
+        return { ...result, reasons: ['historical-hypothetical-or-opinion'] };
+    }
+    const negated = /\b(no|not|without|denied|denies|averted|false)\b[^.!?]{0,55}\b(casualties|killed|attack|airstrike|bombing|shelling|invasion|massacre|famine|earthquake|emergency)\b/i.test(text);
+    const titleMatches = RULES.map(([category, score, re]) => ({ category, score, match: title.match(re), inTitle: true })).filter(r => r.match);
+    const matches = titleMatches.length ? titleMatches : RULES.map(([category, score, re]) => ({ category, score, match: text.match(re), inTitle: false })).filter(r => r.match);
     if (!matches.length || negated) return { ...result, reasons: [negated ? 'negated-or-disputed-impact' : 'insufficient-event-context'] };
     const best = matches[0];
     if (best.category === 'Armed Conflict' && /\b(gunfire|bomb (?:exploded|explodes))\b/i.test(best.match[0]) &&
@@ -137,9 +161,10 @@ function classify(article) {
         !/\b(evacuat\w*|state of emergency|killed|deaths?|injured|destroyed|displaced|emergency shelters|thousands|millions)\b/i.test(text)) {
         return { ...result, category:'Disaster', reasons:['impact-not-established'] };
     }
+    const sourceText = best.inTitle ? title : text;
     const at = best.match.index;
     return { ...result, relevance: 'relevant', category: best.category, score: best.score,
-        evidence: [{ text: text.slice(Math.max(0, at - 65), at + best.match[0].length + 100), matched: best.match[0] }],
+        evidence: [{ text: sourceText.slice(Math.max(0, at - 65), at + best.match[0].length + 100), matched: best.match[0] }],
         reasons: ['explicit-reported-event', 'provisional-rubric'],
     };
 }
@@ -170,16 +195,28 @@ function fresh(article, now) {
     return Number.isFinite(age) && age >= -5 * 60000 && age <= WINDOW_MS;
 }
 function compatible(a, b) {
-    return a.classification.category === b.classification.category &&
-        a.location?.country === b.location?.country && !!a.location &&
-        // Distinct named locations must not collapse to a capital's coordinates.
-        (a.location.name === b.location.name) &&
-        (similarity(a.title, b.title) >= 0.55 ||
-            (a.eventFrame?.impact && b.eventFrame?.impact && a.classification.category === 'Armed Conflict'));
+    if (a.classification.category !== b.classification.category) return false;
+    if (!a.location || !b.location || a.location.country !== b.location.country) return false;
+    // Two distinct named cities in the same country must not merge,
+    // but a city-level report and a country-level report on the same event can merge.
+    const bothSpecific = (a.location.specificity || 1) > 1 && (b.location.specificity || 1) > 1;
+    if (bothSpecific && a.location.name !== b.location.name) return false;
+    const countryTokens = tokens(a.location.countryName || a.location.name || '');
+    const titleSim = similarity(a.title, b.title, countryTokens);
+    const fullSim = similarity(`${a.title} ${a.snippet || ''}`, `${b.title} ${b.snippet || ''}`, countryTokens);
+    return titleSim >= 0.30 || fullSim >= 0.25 ||
+        (a.eventFrame?.impact && b.eventFrame?.impact && a.classification.category === 'Armed Conflict');
+}
+function computeRankScore(score, sourceDiversity, newestEvidenceAt, now) {
+    const base = score || 0;
+    const diversityBonus = sourceDiversity > 1 ? Math.min(2, Math.log2(sourceDiversity)) : 0;
+    const ageHours = newestEvidenceAt ? Math.max(0, (Date.parse(now) - Date.parse(newestEvidenceAt)) / 3600000) : 24;
+    const recencyBonus = ageHours <= 2 ? 1.5 : ageHours <= 6 ? 0.75 : ageHours <= 12 ? 0.25 : 0;
+    return Number((base + diversityBonus + recencyBonus).toFixed(2));
 }
 function buildSituations(articles, previous, now) {
     const groups = [];
-    for (const a of articles.filter(a => a.classification.relevance !== 'irrelevant')) {
+    for (const a of articles.filter(a => a.classification.relevance === 'relevant')) {
         if (a.publishedAt && !fresh(a, now)) continue;
         if (a.geoOnly) continue; // available in review; cannot independently establish a situation
         const group = groups.find(g => g.every(b => compatible(a, b)));
@@ -188,9 +225,14 @@ function buildSituations(articles, previous, now) {
     const used = new Set();
     const situations = groups.map(group => {
         const ids = group.map(a => a.id);
-        const representative = group[0];
+        // Prefer the highest-scoring, most specifically located article as the representative.
+        const representative = [...group].sort((a, b) =>
+            (b.classification.score || 0) - (a.classification.score || 0) ||
+            (b.location?.specificity || 0) - (a.location?.specificity || 0) ||
+            a.id.localeCompare(b.id)
+        )[0];
         const candidates = previous.map(p => ({ p, overlap: (p.articleIds || []).filter(id => ids.includes(id)).length }))
-            .filter(x => x.overlap || (x.p.type === representative.classification.category && x.p.locationKey === locationKey(representative) && similarity(x.p.headline || '', representative.title) >= 0.65))
+            .filter(x => x.overlap || (x.p.type === representative.classification.category && x.p.locationKey === locationKey(representative) && similarity(x.p.headline || '', representative.title) >= 0.50))
             .sort((a,b) => b.overlap - a.overlap || a.p.id.localeCompare(b.p.id));
         const match = candidates.find(x => !used.has(x.p.id));
         const id = match ? match.p.id : `sit-${hash(ids.join('|'))}`;
@@ -204,10 +246,12 @@ function buildSituations(articles, previous, now) {
         const confirmed = proposed > 0 && supporting.length >= 2 && !!representative.location;
         const score = proposed || null;
         const evidenceState = confirmed ? 'confirmed' : 'developing';
+        const newestEvidenceAt = eligible.map(a => a.publishedAt).sort().at(-1) || null;
+        const rankScore = computeRankScore(score, independent.length, newestEvidenceAt, now);
         return { id, name: `${representative.location?.name || 'Location uncertain'} · ${representative.classification.category || 'Unclassified report'}`,
             headline: representative.title, lat: representative.location?.lat ?? null, lng: representative.location?.lng ?? null,
             locationKey: locationKey(representative), locationPrecision: representative.location?.precision || 'unknown',
-            score, status: !confirmed ? 'developing' : score >= 8 ? 'critical' : score >= 5 ? 'elevated' : 'stable',
+            score, rankScore, status: !confirmed ? 'developing' : score >= 8 ? 'critical' : score >= 5 ? 'elevated' : 'stable',
             type: representative.classification.category || 'Unclassified', evidenceState, confidence: confirmed ? 'corroborated' : 'unconfirmed',
             sourceDiversity: independent.length, articleCount: new Set(group.map(a => a.storyId)).size,
             articleIds: ids, evidenceIds: supporting.map(a => a.id).sort(),
@@ -216,12 +260,38 @@ function buildSituations(articles, previous, now) {
                 classification: a.classification, provenance: a.provenance })),
             explanation: { rubric: VERSION, provisional: true, reasons: confirmed ? ['two-distinct-reporting-origins'] : ['insufficient-independent-current-evidence'],
                 evidence: group.flatMap(a => a.classification.evidence.map(e => ({ ...e, articleId: a.id, url: a.url }))) },
-            newestEvidenceAt: eligible.map(a => a.publishedAt).sort().at(-1) || null,
-            lastChecked: now, pipelineVersion: VERSION,
+            newestEvidenceAt, lastChecked: now, pipelineVersion: VERSION,
             lineage: candidates.filter(x => x.p.id !== id).map(x => ({ id: x.p.id, relation: used.has(x.p.id) ? 'related-or-split' : 'merged-from' })),
         };
     });
-    return situations.sort((a,b) => (b.evidenceState === 'confirmed') - (a.evidenceState === 'confirmed') || (b.score || 0) - (a.score || 0) || a.id.localeCompare(b.id));
+    return situations.sort((a,b) => (b.evidenceState === 'confirmed') - (a.evidenceState === 'confirmed') || b.rankScore - a.rankScore || (b.score || 0) - (a.score || 0) || a.id.localeCompare(b.id));
+}
+function rankNews(items, situations = [], now = new Date().toISOString()) {
+    const articleToSit = new Map();
+    for (const s of situations) for (const id of (s.articleIds || [])) articleToSit.set(id, s.id);
+    const seen = new Set();
+    const ranked = [];
+    for (const raw of items) {
+        const a = normalizeArticle(raw, now);
+        if (!a.title || seen.has(a.id)) continue;
+        seen.add(a.id);
+        const cls = classify(a);
+        if (cls.relevance === 'irrelevant') continue;
+        const ageHours = a.publishedAt ? Math.max(0, (Date.parse(now) - Date.parse(a.publishedAt)) / 3600000) : 24;
+        const recency = ageHours <= 2 ? 1.5 : ageHours <= 6 ? 0.75 : ageHours <= 12 ? 0.25 : 0;
+        const priority = (cls.relevance === 'relevant' ? (cls.score || 2) + 2 : 0) + recency;
+        ranked.push({
+            ...raw,
+            id: a.id,
+            category: cls.category,
+            score: cls.score,
+            relevance: cls.relevance,
+            situationId: articleToSit.get(a.id) || null,
+            isBreaking: (cls.score || 0) >= 5,
+            priority: Number(priority.toFixed(2)),
+        });
+    }
+    return ranked.sort((a, b) => b.priority - a.priority || Date.parse(b.pubDate || 0) - Date.parse(a.pubDate || 0));
 }
 function locationKey(a) { return a.location ? `${a.location.country}:${a.location.name}` : null; }
 function runPipeline(raw, { previous = [], now = new Date().toISOString(), model = null } = {}) {
@@ -265,4 +335,4 @@ function advanceAlerts(situations, state = {}, { successful = true, now = new Da
     }
     return { state: next, alerts };
 }
-module.exports = { VERSION, WINDOW_MS, canonicalUrl, validDate, normalizeArticle, classify, similarity, deduplicate, fresh, runPipeline, advanceAlerts };
+module.exports = { VERSION, WINDOW_MS, canonicalUrl, validDate, normalizeArticle, classify, similarity, deduplicate, fresh, computeRankScore, rankNews, runPipeline, advanceAlerts };
