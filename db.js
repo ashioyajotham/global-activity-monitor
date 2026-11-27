@@ -60,8 +60,38 @@ function storeCycle({ articles, situations, pipelineVersion }, health, alertStat
 function getTrend(id, days = 7) {
     return db.prepare(`SELECT s.data,r.recorded_at FROM evidence_snapshots s JOIN evidence_runs r ON r.id=s.run_id
         WHERE s.situation_id=? AND julianday(r.recorded_at)>=julianday('now',?) ORDER BY r.id`).all(id, `-${days} days`).map(r => {
-        const s = JSON.parse(r.data); return { score: s.score, evidenceState: s.evidenceState, status: s.status, recorded_at: r.recorded_at, pipelineVersion: s.pipelineVersion };
+        const s = JSON.parse(r.data); return { score: s.score, rankScore: s.rankScore ?? s.score, evidenceState: s.evidenceState, status: s.status, recorded_at: r.recorded_at, pipelineVersion: s.pipelineVersion };
     });
+}
+function getRecentMomentum(hours = 6) {
+    const rows = db.prepare(`SELECT s.situation_id, s.data, r.recorded_at FROM evidence_snapshots s JOIN evidence_runs r ON r.id=s.run_id
+        WHERE julianday(r.recorded_at)>=julianday('now',?) ORDER BY r.id`).all(`-${hours} hours`);
+    const map = {};
+    for (const r of rows) {
+        const s = JSON.parse(r.data);
+        const cur = map[r.situation_id];
+        const div = Number(s.sourceDiversity) || 0;
+        const sc = Number(s.score) || 0;
+        if (!cur) {
+            map[r.situation_id] = { minDiversity: div, minScore: sc, firstSeenAt: r.recorded_at, snapshots: 1 };
+        } else {
+            cur.minDiversity = Math.min(cur.minDiversity, div);
+            cur.minScore = Math.min(cur.minScore, sc);
+            cur.snapshots++;
+        }
+    }
+    return map;
+}
+function getBaselineDistribution(days = 14, limit = 2000) {
+    const rows = db.prepare(`SELECT s.data FROM evidence_snapshots s JOIN evidence_runs r ON r.id=s.run_id
+        WHERE julianday(r.recorded_at)>=julianday('now',?) ORDER BY r.id DESC LIMIT ?`).all(`-${days} days`, limit);
+    const values = [];
+    for (const r of rows) {
+        const s = JSON.parse(r.data);
+        const v = Number(s.signalBreakdown?.rawSignal ?? s.rankScore ?? s.score);
+        if (Number.isFinite(v) && v > 0) values.push(v);
+    }
+    return values.sort((a, b) => a - b);
 }
 function getAlerts(limit = 50) { return db.prepare('SELECT data FROM evidence_alerts ORDER BY recorded_at DESC LIMIT ?').all(limit).map(r => JSON.parse(r.data)); }
 function reviewQueue(limit = 25, offset = 0, reviewed = false) {
@@ -133,5 +163,5 @@ function cleanup(days = 30) {
     })();
 }
 function close() { if (db) { db.close(); db = null; } }
-module.exports = { init, close, getState, setState, storeCycle, getTrend, getAlerts, reviewQueue, saveLabel, exportLabels,
+module.exports = { init, close, getState, setState, storeCycle, getTrend, getRecentMomentum, getBaselineDistribution, getAlerts, reviewQueue, saveLabel, exportLabels,
     reviewStats, recordModel, recordShadow, shadowReport, getCachedGeocode, setCachedGeocode, getCachedTriage, setCachedTriage, getStats, cleanup, CATEGORIES };

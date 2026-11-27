@@ -130,19 +130,38 @@
         .news-item-regions{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
         .news-region-tag{font-size:8px;font-weight:600;letter-spacing:1px;text-transform:uppercase;padding:2px 6px;border-radius:3px;background:var(--bg-elevated);border:1px solid var(--border-subtle);color:var(--text-muted)}
         .news-empty{display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:11px;padding:20px}
-        .activity-strip{position:absolute;bottom:14px;left:24px;z-index:20;display:flex;flex-direction:column;gap:3px;max-height:200px;overflow-y:auto;padding-right:8px}
+        .activity-strip{position:absolute;bottom:14px;left:24px;z-index:20;display:flex;flex-direction:column;gap:4px;max-height:220px;max-width:340px;overflow-y:auto;padding-right:8px}
         .activity-strip::-webkit-scrollbar{width:2px}
         .activity-strip::-webkit-scrollbar-thumb{background:var(--border-muted)}
-        .strip-item{display:flex;align-items:center;gap:7px;padding:4px 10px;background:rgba(14,14,14,.75);backdrop-filter:blur(8px);border:1px solid var(--border-subtle);border-radius:4px;cursor:pointer;transition:all .15s;font-size:10px;color:var(--text-muted);white-space:nowrap}
-        .strip-item:hover{border-color:var(--border-muted);color:var(--text-secondary);background:rgba(22,22,22,.88)}
-        .strip-item .strip-dot{width:5px;height:5px;border-radius:50%;flex-shrink:0}
+        .strip-item{display:flex;align-items:center;gap:8px;padding:6px 10px;background:rgba(16,16,16,.88);backdrop-filter:blur(8px);border:1px solid var(--border-subtle);border-radius:5px;cursor:pointer;transition:all .15s;font-size:11px;color:var(--text-secondary);white-space:nowrap;overflow:hidden;max-width:330px}
+        .strip-item:hover{border-color:var(--border-muted);color:var(--text-primary);background:rgba(24,24,24,.95)}
+        .strip-item .strip-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+        .strip-item .strip-dot{width:6px;height:6px;border-radius:50%;flex-shrink:0;background:var(--text-muted)}
         .strip-item .strip-dot.red{background:var(--red-active);box-shadow:0 0 4px var(--red-glow)}
         .strip-item .strip-dot.amber{background:var(--amber-active);box-shadow:0 0 4px var(--amber-glow)}
         .strip-item .strip-dot.green{background:var(--green-active);box-shadow:0 0 4px var(--green-glow)}
-        .strip-item .strip-type{font-family:var(--font-mono);font-size:9px;color:var(--text-muted);opacity:.6}
-        .strip-item .strip-score{font-family:var(--font-mono);font-size:9px;margin-left:auto;opacity:.5}
-        .strip-item.low-confidence{opacity:.55;border-style:dashed}
-        .strip-item.low-confidence:hover{opacity:.85}
+        .strip-item .strip-score{font-family:var(--font-mono);font-size:10px;margin-left:auto;color:var(--text-secondary);flex-shrink:0}
+        .strip-item.low-confidence{opacity:.78;border-style:dashed}
+        .strip-item.low-confidence:hover{opacity:1}
+        .dossier-kicker{font-size:10px;font-family:var(--font-mono);font-weight:600;letter-spacing:1.8px;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px}
+        .dossier-brief{font-size:13.5px;line-height:1.65;color:var(--text-primary);margin-bottom:16px;padding:12px 14px;background:var(--bg-elevated);border-left:2px solid var(--border-muted);border-radius:0 6px 6px 0}
+        .dossier-brief.critical{border-left-color:var(--red-active)}
+        .dossier-brief.elevated{border-left-color:var(--amber-active)}
+        .dossier-brief.stable{border-left-color:var(--green-active)}
+        .dossier-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
+        .dossier-chip{font-size:10px;font-family:var(--font-mono);padding:4px 8px;border-radius:4px;background:var(--bg-card);border:1px solid var(--border-muted);color:var(--text-primary)}
+        .dossier-chip.signal{background:rgba(245,158,11,.1);border-color:rgba(245,158,11,.3);color:#fbbf24}
+        .dossier-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:18px}
+        .dossier-kv{padding:10px 12px;background:var(--bg-card);border:1px solid var(--border-subtle);border-radius:6px}
+        .dossier-kv.full{grid-column:1 / -1}
+        .dossier-k{font-size:9px;font-weight:600;letter-spacing:1.6px;text-transform:uppercase;color:var(--text-muted);margin-bottom:4px}
+        .dossier-v{font-size:12px;line-height:1.45;color:var(--text-primary)}
+        .dossier-v-sub{font-size:10px;font-family:var(--font-mono);color:var(--text-secondary);margin-top:3px}
+        .dossier-trend{padding:10px 12px;background:var(--bg-card);border:1px solid var(--border-subtle);border-radius:6px;margin-bottom:18px}
+        .dossier-trend svg{width:100%;height:42px;display:block;margin-top:6px}
+        .dossier-article-snippet{font-size:11.5px;line-height:1.5;color:var(--text-secondary);margin-top:6px}
+        .dossier-quote{font-size:11px;line-height:1.45;color:var(--text-primary);margin-top:6px;padding:6px 10px;background:rgba(255,255,255,.03);border-left:2px solid var(--amber-active);border-radius:0 4px 4px 0}
+        .header-stat .dot.muted{background:var(--text-secondary)}
         .legend-bar{position:relative;z-index:10;display:flex;align-items:center;justify-content:space-between;padding:8px 24px;border-top:1px solid var(--border-subtle);background:var(--bg-surface);flex-shrink:0}
         .legend-items{display:flex;align-items:center;gap:18px}
         .legend-item{display:flex;align-items:center;gap:6px;font-size:9px;font-weight:500;letter-spacing:1px;text-transform:uppercase;color:var(--text-muted)}
@@ -178,6 +197,7 @@
             <div class="header-stat"><span class="dot red"></span><span class="count" id="criticalCount">0</span><span>critical</span></div>
             <div class="header-stat"><span class="dot amber"></span><span class="count" id="elevatedCount">0</span><span>elevated</span></div>
             <div class="header-stat"><span class="dot green"></span><span class="count" id="stableCount">0</span><span>stable</span></div>
+            <div class="header-stat"><span class="dot muted"></span><span class="count" id="developingCount">0</span><span>developing</span></div>
             <div class="data-source" id="dataSource"><span class="source-dot"></span><span id="sourceLabel">LOADING MAP</span></div>
             <div class="notif-bell" id="notifBell">
                 <svg viewBox="0 0 24 24"><path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></svg>
@@ -420,7 +440,8 @@
             const sc = SC[act.status] || SC.stable;
             const el = document.createElement('div');
             el.className = 'strip-item' + (act.evidenceState !== 'confirmed' ? ' low-confidence' : '');
-            el.innerHTML = '<span class="strip-dot '+sc.dot+'"></span><span>'+escapeHtml(act.name)+'</span><span class="strip-type">'+escapeHtml(act.type)+'</span><span class="strip-score">'+escapeHtml(act.score ?? 'unknown')+'</span>';
+            el.title = act.name;
+            el.innerHTML = '<span class="strip-dot '+sc.dot+'"></span><span class="strip-name">'+escapeHtml(act.name)+'</span><span class="strip-score">'+escapeHtml(act.score ?? '—')+'/10</span>';
             el.addEventListener('click', () => openPanel(act));
             keyboardClick(el,()=>openPanel(act));
             activityStrip.appendChild(el);
@@ -429,6 +450,7 @@
         document.getElementById('criticalCount').textContent = acts.filter(a => a.status==='critical').length;
         document.getElementById('elevatedCount').textContent = acts.filter(a => a.status==='elevated').length;
         document.getElementById('stableCount').textContent = acts.filter(a => a.status==='stable').length;
+        document.getElementById('developingCount').textContent = acts.filter(a => a.status==='developing').length;
     }
 
     // ═══════════════════════════════════════════════════
@@ -485,28 +507,116 @@
     // PANEL
     // ═══════════════════════════════════════════════════
 
+    function formatPrecision(p) {
+        if (p === 'verified-sensor') return 'Verified sensor telemetry';
+        if (p === 'verified-agency') return 'Official agency coordinates';
+        if (p === 'place-candidate') return 'Geocoded place mention';
+        if (p === 'country-approximate') return 'Country-level mention';
+        return 'Location unverified';
+    }
+
+    function renderSparkline(container, points) {
+        const valid = (points || []).filter(p => Number.isFinite(p.score));
+        if (valid.length < 2) { container.remove(); return; }
+        const w = 310, h = 42, pad = 4;
+        const xs = valid.map((_, i) => pad + (i / (valid.length - 1)) * (w - pad * 2));
+        const ys = valid.map(p => h - pad - (Math.min(10, Math.max(0, p.score)) / 10) * (h - pad * 2));
+        const d = xs.map((x, i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${ys[i].toFixed(1)}`).join(' ');
+        const svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svgEl.setAttribute('viewBox', `0 0 ${w} ${h}`);
+        svgEl.innerHTML = `<path d="${d}" fill="none" stroke="var(--amber-active)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><circle cx="${xs.at(-1).toFixed(1)}" cy="${ys.at(-1).toFixed(1)}" r="3" fill="var(--amber-active)"/>`;
+        container.appendChild(svgEl);
+    }
+
     function openPanel(act) {
-        selectedId=act.id;
+        selectedId = act.id;
         panelBody.replaceChildren();
-        function node(tag,text,cls,parent=panelBody) { const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;parent.appendChild(el);return el; }
-        node('h2',act.name,'panel-activity-name');
-        node('p',act.evidenceState.toUpperCase()+' · '+(act.score ?? 'Unknown')+' / 10 reported severity','panel-score-badge');
-        node('p','Provisional rubric; coverage and sentiment do not raise severity.','panel-confidence-note');
-        node('p',act.description,'panel-section-value');
-        node('p',act.articleCount+' distinct stories · '+act.sourceDiversity+' distinct reporting origins','panel-section');
-        node('p','Newest dated evidence: '+evidenceAge(act.newestEvidenceAt),'panel-section');
-        node('p','Location: '+act.region+' ('+act.locationPrecision+'). A mention is not a verified incident location.','panel-section');
-        if(Number.isFinite(act.lat)&&Number.isFinite(act.lng))node('p',Math.abs(act.lat).toFixed(1)+'°'+(act.lat>=0?'N':'S')+', '+Math.abs(act.lng).toFixed(1)+'°'+(act.lng>=0?'E':'W'),'panel-section');
-        node('p','Assessment: '+(act.explanation?.reasons || []).join(', '),'panel-section');
-        node('p','Pipeline: '+act.pipelineVersion,'panel-section');
-        node('h3','Supporting coverage','panel-section-label');
-        for(const a of act.topArticles || []) {
-            const section=node('div','','panel-section'); const url=safeLink(a.url);
-            const title=node(url?'a':'p',a.title,'panel-article-title',section);
-            if(url){title.href=url;title.target='_blank';title.rel='noopener noreferrer';}
-            node('p',a.source+' · '+evidenceAge(a.publishedAt),'panel-article-meta',section);
-            for(const evidence of a.classification?.evidence || [])node('blockquote',evidence.text,'panel-section-value',section);
-            node('p',(a.classification?.reasons || []).join(', '),'panel-article-meta',section);
+        function node(tag, text, cls, parent = panelBody) { const el = document.createElement(tag); if (text !== null && text !== undefined) el.textContent = text; if (cls) el.className = cls; parent.appendChild(el); return el; }
+
+        // Kicker & Title
+        node('div', act.type || 'Situation', 'dossier-kicker');
+        node('h2', act.region && act.region !== 'Unknown' ? act.region : act.name, 'panel-activity-name');
+
+        // Status & Score Badges
+        const badges = node('div', '', 'panel-badges');
+        const statusCls = ['critical', 'elevated', 'stable'].includes(act.status) ? act.status : 'normal';
+        const statusBadge = node('span', '', 'panel-status-badge ' + statusCls, badges);
+        node('span', '', 'badge-dot', statusBadge);
+        statusBadge.appendChild(document.createTextNode(act.confidence === 'authoritative' ? 'VERIFIED AGENCY' : act.evidenceState.toUpperCase()));
+        node('span', (act.score ?? '—') + ' / 10 severity', 'panel-score-badge', badges);
+        const sb = act.signalBreakdown || null;
+        if (sb && Number.isFinite(sb.percentile)) node('span', 'P' + sb.percentile + ' (14d)', 'panel-score-badge', badges);
+        if (sb?.momentum === 'rising') node('span', '↑ RISING', 'dossier-chip signal', badges);
+        else if (sb?.momentum === 'cooling') node('span', '↓ COOLING', 'panel-score-badge', badges);
+
+        // Executive Situation Brief (non-redundant curated summary)
+        node('div', 'Situation Brief', 'panel-section-label');
+        node('div', act.brief || act.description || act.headline, 'dossier-brief ' + (act.status || ''));
+
+        // Key Signals & Involved Parties
+        const highlights = act.highlights || [];
+        const parties = act.parties || [];
+        if (highlights.length || parties.length) {
+            node('div', 'Key Signals & Actors', 'panel-section-label');
+            const chips = node('div', '', 'dossier-chips');
+            for (const h of highlights) node('span', h, 'dossier-chip signal', chips);
+            for (const p of parties) node('span', p, 'dossier-chip', chips);
+        }
+
+        // Structured Metadata Grid
+        const grid = node('div', '', 'dossier-grid');
+        const sevBox = node('div', '', 'dossier-kv full', grid);
+        node('div', 'Severity Assessment', 'dossier-k', sevBox);
+        node('div', act.severityReason || `Scored ${act.score ?? 'unknown'}/10`, 'dossier-v', sevBox);
+        if (sb) {
+            const parts = [
+                `Signal ${sb.rawSignal}`,
+                `Recency ${Math.round(sb.recencyFactor * 100)}%`,
+                sb.corroborationFactor > 0 ? `Corroboration +${sb.corroborationFactor}` : null,
+                sb.velocityBonus > 0 ? `Velocity +${sb.velocityBonus}` : null,
+            ].filter(Boolean).join(' · ');
+            node('div', parts, 'dossier-v-sub', sevBox);
+        }
+
+        const verBox = node('div', '', 'dossier-kv full', grid);
+        node('div', 'Verification & Coverage', 'dossier-k', verBox);
+        node('div', act.corroborationLabel || `${act.sourceDiversity} reporting origin(s)`, 'dossier-v', verBox);
+        node('div', `${act.articleCount} distinct ${act.articleCount === 1 ? 'story' : 'stories'} · ${act.sourceDiversity} independent ${act.sourceDiversity === 1 ? 'origin' : 'origins'}`, 'dossier-v-sub', verBox);
+
+        const locBox = node('div', '', 'dossier-kv', grid);
+        node('div', 'Location', 'dossier-k', locBox);
+        node('div', act.region || 'Uncertain', 'dossier-v', locBox);
+        const coords = Number.isFinite(act.lat) && Number.isFinite(act.lng)
+            ? `${Math.abs(act.lat).toFixed(1)}°${act.lat >= 0 ? 'N' : 'S'}, ${Math.abs(act.lng).toFixed(1)}°${act.lng >= 0 ? 'E' : 'W'}`
+            : 'No coordinates';
+        node('div', `${formatPrecision(act.locationPrecision)} · ${coords}`, 'dossier-v-sub', locBox);
+
+        const timeBox = node('div', '', 'dossier-kv', grid);
+        node('div', 'Latest Evidence', 'dossier-k', timeBox);
+        node('div', evidenceAge(act.newestEvidenceAt), 'dossier-v', timeBox);
+        node('div', act.newestEvidenceAt ? new Date(act.newestEvidenceAt).toUTCString().slice(5, 22) + ' UTC' : 'Timestamp unavailable', 'dossier-v-sub', timeBox);
+
+        // 7-Day Severity Trend Sparkline (lazy-loaded from /api/trends/:id)
+        const trendBox = node('div', '', 'dossier-trend');
+        node('div', '7-Day Severity Trend', 'dossier-k', trendBox);
+        fetch(API_BASE + '/api/trends/' + encodeURIComponent(act.id) + '?days=7')
+            .then(r => r.ok ? r.json() : null)
+            .then(data => { if (selectedId === act.id) renderSparkline(trendBox, data?.trend); })
+            .catch(() => trendBox.remove());
+
+        // Curated Supporting Coverage
+        node('div', 'Supporting Coverage', 'panel-section-label');
+        const list = node('div', '', 'panel-articles');
+        for (const a of act.topArticles || []) {
+            const card = node('div', '', 'panel-article', list);
+            const url = safeLink(a.url);
+            const title = node(url ? 'a' : 'div', a.title, 'panel-article-title', card);
+            if (url) { title.href = url; title.target = '_blank'; title.rel = 'noopener noreferrer'; title.style.display = 'block'; title.style.textDecoration = 'none'; }
+            node('div', `${a.source} · ${evidenceAge(a.publishedAt)}`, 'panel-article-meta', card);
+            if (a.snippet) node('div', a.snippet, 'dossier-article-snippet', card);
+            for (const ev of a.classification?.evidence || []) {
+                if (ev.text && ev.text !== a.snippet) node('div', ev.text, 'dossier-quote', card);
+            }
         }
         sidePanel.classList.add('open'); panelOverlay.classList.add('active');
     }

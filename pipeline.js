@@ -148,9 +148,9 @@ const patterns = {
 };
 const NUM = '(?:(?:at\\s+least|more\\s+than|over|up\\s+to|nearly|about|around|some)\\s+)?(?:\\d{1,6}|one|two|three|four|five|six|seven|eight|nine|ten|dozens?|scores?|hundreds?|thousands?)';
 const RULES = [
-    ['Armed Conflict', 8, new RegExp(`\\b(attacks?|attacked|strikes?|struck|invades?|invaded|bombed|shell(?:ed|ing)?)\\b[^.!?]{0,70}\\b${NUM}\\s+(?:people\\s+|palestinians\\s+|civilians\\s+|soldiers\\s+|troops\\s+)?(?:killed|dead|deaths?|injured|wounded)\\b`, 'i')],
-    ['Armed Conflict', 8, new RegExp(`\\b(attacks?|attacked|strikes?|struck|invades?|invaded|bombed|shell(?:ed|ing)?)\\b[^.!?]{0,70}\\b(?:kill|kills|killed|leave|leaves|left)\\s+${NUM}(?:\\s+(?:people|palestinians|civilians|soldiers|troops))?(?:\\s+(?:dead|killed|wounded|injured))?\\b`, 'i')],
-    ['Armed Conflict', 8, new RegExp(`\\b${NUM}\\s+(?:people\\s+|palestinians\\s+|civilians\\s+|soldiers\\s+)?(?:killed|dead|deaths?|injured|wounded)\\b[^.!?]{0,70}\\b(attacks?|attacked|strikes?|struck|invades?|invaded|bombed|shell(?:ed|ing)?)\\b`, 'i')],
+    ['Armed Conflict', 8, new RegExp(`\\b(attacks?|attacked|airstrikes?|strikes?|struck|invades?|invaded|bombed|shell(?:ed|ing)?)\\b[^.!?]{0,70}\\b${NUM}\\s+(?:people\\s+|palestinians\\s+|civilians\\s+|soldiers\\s+|troops\\s+)?(?:killed|dead|deaths?|injured|wounded)\\b`, 'i')],
+    ['Armed Conflict', 8, new RegExp(`\\b(attacks?|attacked|airstrikes?|strikes?|struck|invades?|invaded|bombed|shell(?:ed|ing)?)\\b[^.!?]{0,70}\\b(?:kill|kills|killed|leave|leaves|left)\\s+${NUM}(?:\\s+(?:people|palestinians|civilians|soldiers|troops))?(?:\\s+(?:dead|killed|wounded|injured))?\\b`, 'i')],
+    ['Armed Conflict', 8, new RegExp(`\\b${NUM}\\s+(?:people\\s+|palestinians\\s+|civilians\\s+|soldiers\\s+)?(?:killed|dead|deaths?|injured|wounded)\\b[^.!?]{0,70}\\b(attacks?|attacked|airstrikes?|strikes?|struck|invades?|invaded|bombed|shell(?:ed|ing)?)\\b`, 'i')],
     ['Humanitarian Crisis', 8, /\b(famine (?:declared|confirmed)|widespread starvation|mass displacement|humanitarian catastrophe)\b/i],
     ['Armed Conflict', 8, /\b(full.scale invasion|sustained (?:airstrikes|shelling|bombardment)|massacre|mass casualties)\b/i],
     ['Disaster', 8, /\b(catastrophic (?:flooding|earthquake|wildfire)|widespread devastation)\b/i],
@@ -162,6 +162,24 @@ const RULES = [
     ['Civil Unrest', 2, /\b(protests?|protesters|demonstrations?|general strike|cracks? down|cracking down)\b/i],
     ['Diplomacy', 2, /\b(sanctions|embargo|ceasefire|peace talks|diplomatic|treaty|ambassador)\b/i],
 ];
+const WORD_NUMBERS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, dozen: 12, dozens: 24, score: 20, scores: 40, hundred: 100, hundreds: 200, thousand: 1000, thousands: 2000 };
+function parseCasualtyCount(str) {
+    if (!str) return null;
+    const digit = str.match(/\b(\d{1,6})\b/);
+    if (digit) return Number(digit[1]);
+    const word = str.toLowerCase().match(/\b(one|two|three|four|five|six|seven|eight|nine|ten|dozens?|scores?|hundreds?|thousands?)\b/);
+    return word ? WORD_NUMBERS[word[1]] || null : null;
+}
+function continuousFallbackScore(best) {
+    if (best.score === 8) {
+        const count = parseCasualtyCount(best.match?.[0]);
+        if (count !== null && count > 0) {
+            return Number(Math.min(9.8, 6.2 + Math.log10(count + 1) * 1.15).toFixed(1));
+        }
+        return 8.0;
+    }
+    return best.score;
+}
 function classify(article) {
     const title = article.title || '';
     const text = `${title}. ${article.snippet || ''}`;
@@ -225,9 +243,10 @@ function classify(article) {
     }
     const sourceText = best.inTitle ? title : text;
     const at = best.match.index;
-    return { ...result, relevance: 'relevant', category: best.category, score: best.score,
+    const score = continuousFallbackScore(best);
+    return { ...result, relevance: 'relevant', category: best.category, score,
         evidence: [{ text: trimExcerpt(sourceText, at - 65, at + best.match[0].length + 100), matched: best.match[0] }],
-        reasons: ['explicit-reported-event', 'provisional-rubric'],
+        reasons: ['explicit-reported-event', 'continuous-rubric'],
     };
 }
 function deduplicate(raw, now) {
@@ -269,14 +288,96 @@ function compatible(a, b) {
     return titleSim >= 0.30 || fullSim >= 0.25 ||
         (a.eventFrame?.impact && b.eventFrame?.impact && a.classification.category === 'Armed Conflict');
 }
-function computeRankScore(score, sourceDiversity, newestEvidenceAt, now) {
+function computeSignal({ score, sourceDiversity, newestEvidenceAt, now, corroborated = false, authoritative = false, history = null, baseline = [] }) {
     const base = score || 0;
-    const diversityBonus = sourceDiversity > 1 ? Math.min(2, Math.log2(sourceDiversity)) : 0;
     const ageHours = newestEvidenceAt ? Math.max(0, (Date.parse(now) - Date.parse(newestEvidenceAt)) / 3600000) : 24;
-    const recencyBonus = ageHours <= 2 ? 1.5 : ageHours <= 6 ? 0.75 : ageHours <= 12 ? 0.25 : 0;
-    return Number((base + diversityBonus + recencyBonus).toFixed(2));
+    // Smooth exponential half-life decay (6h half-life, no step cliffs)
+    const recencyFactor = Math.exp(-Math.LN2 * ageHours / 6);
+    // Smooth logarithmic corroboration boost
+    const corroborationFactor = authoritative
+        ? 1.5
+        : (corroborated || sourceDiversity > 1)
+            ? Math.log1p(Math.max(0, sourceDiversity - 1)) * 1.4 + (corroborated ? 0.6 : 0)
+            : 0;
+    // Velocity / acceleration from trailing 6h SQLite snapshot history
+    const diversityDelta = history ? Math.max(0, sourceDiversity - (history.minDiversity || 0)) : 0;
+    const scoreDelta = history ? Math.max(0, base - (history.minScore || 0)) : 0;
+    const velocityBonus = Math.min(2.5, diversityDelta * 0.8 + scoreDelta * 0.35);
+    const rawSignal = Number((base * (0.7 + 0.3 * recencyFactor) + corroborationFactor + velocityBonus).toFixed(2));
+
+    let percentile = null;
+    if (Array.isArray(baseline) && baseline.length >= 25) {
+        let lo = 0, hi = baseline.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (baseline[mid] <= rawSignal) lo = mid + 1; else hi = mid; }
+        percentile = Math.round((lo / baseline.length) * 100);
+    }
+    const momentum = velocityBonus >= 0.35 ? 'rising' : recencyFactor < 0.25 ? 'cooling' : 'steady';
+    return {
+        severity: base,
+        recencyFactor: Number(recencyFactor.toFixed(2)),
+        corroborationFactor: Number(corroborationFactor.toFixed(2)),
+        velocityBonus: Number(velocityBonus.toFixed(2)),
+        momentum,
+        rawSignal,
+        percentile,
+    };
 }
-function buildSituations(articles, previous, now) {
+function computeRankScore(score, sourceDiversity, newestEvidenceAt, now, opts = {}) {
+    return computeSignal({ score, sourceDiversity, newestEvidenceAt, now, ...opts }).rawSignal;
+}
+const BOILERPLATE_SENTENCE = /\b(sign up|subscribe|newsletter|click here|read more|watch live|follow us|continue reading|all rights reserved|listen to our podcast)\b/i;
+function curateBrief(group, representative) {
+    if (representative.triage?.summary) return representative.triage.summary;
+    if (representative.structured?.evidence) return representative.structured.evidence;
+    const headline = representative.title || '';
+    const candidates = [];
+    for (const a of group) {
+        if (!a.snippet) continue;
+        const sentences = a.snippet.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(s => s.length >= 35 && s.length <= 240);
+        for (const s of sentences) {
+            if (BOILERPLATE_SENTENCE.test(s)) continue;
+            if (similarity(s, headline) >= 0.70) continue;
+            candidates.push(s);
+        }
+    }
+    const extra = candidates[0] || '';
+    if (!extra) return headline;
+    const sep = /[.!?]$/.test(headline) ? ' ' : '. ';
+    return `${headline}${sep}${extra}`;
+}
+function describeSeverity(category, score, hasAuthoritative) {
+    if (!score) return 'Unscored — insufficient dated evidence in the active 24h window.';
+    const tier = score >= 7.5 ? `Critical (${score}/10)` : score >= 4.5 ? `Elevated (${score}/10)` : `Monitoring (${score}/10)`;
+    if (hasAuthoritative) {
+        return score >= 7.5 ? `${tier} — Official agency severe emergency alert.`
+            : score >= 4.5 ? `${tier} — Official agency moderate disaster alert.`
+            : `${tier} — Official agency monitoring telemetry.`;
+    }
+    const byCat = {
+        'Armed Conflict': score >= 7.5 ? 'Reported casualties or mass violence in active conflict.' : 'Active military strikes, shelling, or armed clashes reported.',
+        'Humanitarian Crisis': score >= 7.5 ? 'Declared famine, starvation, or mass displacement reported.' : 'Refugee displacement or humanitarian emergency reported.',
+        'Disaster': score >= 7.5 ? 'Catastrophic natural disaster or widespread devastation.' : 'Significant natural disaster with evacuations or emergency impact.',
+        'Civil Unrest': score >= 4.5 ? 'Violent protests, riots, or coup attempt reported.' : 'Localized protests, strikes, or political crackdown reported.',
+        'Military Operations': 'Military deployment, exercises, or strategic weapons activity.',
+        'Diplomacy': 'Sanctions, ceasefire talks, or high-level diplomatic developments.',
+    };
+    return `${tier} — ${byCat[category] || 'Reported geopolitical development.'}`;
+}
+function describeCorroboration(evidenceState, confidence, sourceDiversity) {
+    if (confidence === 'authoritative') return 'Verified by official agency/sensor telemetry';
+    if (evidenceState === 'confirmed') return `Corroborated across ${sourceDiversity} independent reporting origins`;
+    return `Developing — ${sourceDiversity || 1} reporting origin (needs 2 independent sources to confirm)`;
+}
+function extractHighlights(group, representative) {
+    const out = [];
+    if (Array.isArray(representative.structured?.highlights)) out.push(...representative.structured.highlights);
+    for (const a of group) {
+        if (a.eventFrame?.impact) out.push(`Impact: ${a.eventFrame.impact}`);
+        if (a.eventFrame?.action) out.push(`Signal: ${a.eventFrame.action}`);
+    }
+    return [...new Set(out)].slice(0, 4);
+}
+function buildSituations(articles, previous, now, { history = {}, baseline = [] } = {}) {
     const groups = [];
     for (const a of articles.filter(a => a.classification.relevance === 'relevant')) {
         if (a.publishedAt && !fresh(a, now)) continue;
@@ -306,30 +407,51 @@ function buildSituations(articles, previous, now) {
         const hasAuthoritative = eligible.some(a => a.authoritative);
         const proposed = Math.max(0, ...eligible.map(a => a.classification.score || 0));
         const supporting = independent.filter(a => a.classification.score >= proposed);
-        const confirmed = proposed > 0 && (supporting.length >= 2 || hasAuthoritative) && !!representative.location;
+        const corroborated = proposed > 0 && supporting.length >= 2;
+        const confirmed = proposed > 0 && (corroborated || hasAuthoritative) && !!representative.location;
         const score = proposed || null;
         const evidenceState = confirmed ? 'confirmed' : 'developing';
+        const confidence = hasAuthoritative ? 'authoritative' : confirmed ? 'corroborated' : 'unconfirmed';
         const newestEvidenceAt = eligible.map(a => a.publishedAt).filter(Boolean).sort().at(-1) || null;
-        const rankScore = computeRankScore(score, independent.length, newestEvidenceAt, now);
-        const parties = [...new Set(group.flatMap(a => a.triage?.actors || a.structured?.actors || []))].slice(0, 6);
-        const description = representative.triage?.summary || representative.structured?.evidence || representative.title;
-        return { id, name: `${representative.location?.name || 'Location uncertain'} · ${representative.classification.category || 'Unclassified report'}`,
+        const signalBreakdown = computeSignal({
+            score, sourceDiversity: independent.length, newestEvidenceAt, now,
+            corroborated, authoritative: hasAuthoritative,
+            history: history?.[id] || null, baseline,
+        });
+        const rankScore = signalBreakdown.rawSignal;
+        const mentionedCountries = group.flatMap(a => extractCountries(`${a.title} ${a.snippet || ''}`).map(c => c.name));
+        const explicitActors = group.flatMap(a => a.triage?.actors || a.structured?.actors || []);
+        const parties = [...new Set([...explicitActors, ...mentionedCountries])].slice(0, 6);
+        const brief = curateBrief(group, representative);
+        const highlights = extractHighlights(group, representative);
+        const category = representative.classification.category || 'Unclassified';
+        const severityReason = describeSeverity(category, score, hasAuthoritative);
+        const corroborationLabel = describeCorroboration(evidenceState, confidence, independent.length);
+        return { id, name: `${representative.location?.name || 'Location uncertain'} · ${category}`,
             headline: representative.title, lat: representative.location?.lat ?? null, lng: representative.location?.lng ?? null,
             locationKey: locationKey(representative), locationPrecision: representative.location?.precision || 'unknown',
-            score, rankScore, status: !confirmed ? 'developing' : score >= 8 ? 'critical' : score >= 5 ? 'elevated' : 'stable',
-            type: representative.classification.category || 'Unclassified', evidenceState, confidence: hasAuthoritative ? 'authoritative' : confirmed ? 'corroborated' : 'unconfirmed',
+            score, rankScore, signalBreakdown,
+            status: !confirmed ? 'developing' : score >= 7.5 ? 'critical' : score >= 4.5 ? 'elevated' : 'stable',
+            type: category, evidenceState, confidence,
             sourceDiversity: independent.length, articleCount: new Set(group.map(a => a.storyId)).size,
             articleIds: ids, evidenceIds: supporting.map(a => a.id).sort(),
-            description, parties, region: representative.location?.name || 'Unknown',
-            topArticles: group.map(a => ({ id: a.id, title: a.title, url: a.url, source: a.publisher, publishedAt: a.publishedAt,
-                classification: a.classification, provenance: a.provenance })),
+            description: brief, brief, highlights, severityReason, corroborationLabel,
+            parties, region: representative.location?.name || 'Unknown',
+            topArticles: group.map(a => {
+                const snippet = a.snippet && similarity(a.snippet, a.title) < 0.80 ? a.snippet.slice(0, 220) : '';
+                const dedupedEvidence = (a.classification.evidence || []).filter(e => similarity(e.text, a.title) < 0.85);
+                return {
+                    id: a.id, title: a.title, snippet, url: a.url, source: a.publisher, publishedAt: a.publishedAt,
+                    classification: { ...a.classification, evidence: dedupedEvidence }, provenance: a.provenance,
+                };
+            }),
             explanation: { rubric: VERSION, provisional: !hasAuthoritative, reasons: hasAuthoritative ? ['authoritative-agency-feed'] : confirmed ? ['two-distinct-reporting-origins'] : ['insufficient-independent-current-evidence'],
                 evidence: group.flatMap(a => a.classification.evidence.map(e => ({ ...e, articleId: a.id, url: a.url }))) },
             newestEvidenceAt, lastChecked: now, pipelineVersion: VERSION,
             lineage: candidates.filter(x => x.p.id !== id).map(x => ({ id: x.p.id, relation: used.has(x.p.id) ? 'related-or-split' : 'merged-from' })),
         };
     });
-    return situations.sort((a,b) => (b.evidenceState === 'confirmed') - (a.evidenceState === 'confirmed') || b.rankScore - a.rankScore || (b.score || 0) - (a.score || 0) || a.id.localeCompare(b.id));
+    return situations.sort((a,b) => b.rankScore - a.rankScore || (b.score || 0) - (a.score || 0) || a.id.localeCompare(b.id));
 }
 function rankNews(items, situations = [], now = new Date().toISOString()) {
     const articleToSit = new Map();
@@ -359,10 +481,10 @@ function rankNews(items, situations = [], now = new Date().toISOString()) {
     return ranked.sort((a, b) => b.priority - a.priority || Date.parse(b.pubDate || 0) - Date.parse(a.pubDate || 0));
 }
 function locationKey(a) { return a.location ? `${a.location.country}:${a.location.name}` : null; }
-function runPipeline(raw, { previous = [], now = new Date().toISOString() } = {}) {
+function runPipeline(raw, { previous = [], now = new Date().toISOString(), history = {}, baseline = [] } = {}) {
     const articles = deduplicate(raw, now);
     articles.forEach(a => { a.classification = classify(a); });
-    return { articles, situations: buildSituations(articles, previous, now), pipelineVersion: VERSION };
+    return { articles, situations: buildSituations(articles, previous, now, { history, baseline }), pipelineVersion: VERSION };
 }
 function advanceAlerts(situations, state = {}, { successful = true, now = new Date().toISOString() } = {}) {
     const next = structuredClone(state), alerts = [];
@@ -382,11 +504,11 @@ function advanceAlerts(situations, state = {}, { successful = true, now = new Da
         old.streak++;
         if (old.streak >= 2 && old.novel && !old.alerted.includes(s.score)) {
             alerts.push({ id: `alert-${hash(`${s.id}:${VERSION}:${s.score}`)}`, situationId: s.id, name: s.name,
-                from: old.baseline >= 8 ? 'critical' : old.baseline >= 5 ? 'elevated' : old.baseline ? 'stable' : 'developing',
+                from: old.baseline >= 7.5 ? 'critical' : old.baseline >= 4.5 ? 'elevated' : old.baseline ? 'stable' : 'developing',
                 to: s.status, score: s.score, type: s.type, time: now, evidenceIds: s.evidenceIds, pipelineVersion: VERSION });
             old.alerted.push(s.score); old.baseline = s.score; old.seen = [...new Set([...old.seen, ...s.evidenceIds])]; old.pending = null; old.streak = 0;
         }
     }
     return { state: next, alerts };
 }
-module.exports = { VERSION, WINDOW_MS, canonicalUrl, validDate, normalizeArticle, classify, similarity, deduplicate, fresh, computeRankScore, rankNews, runPipeline, advanceAlerts };
+module.exports = { VERSION, WINDOW_MS, canonicalUrl, validDate, normalizeArticle, classify, similarity, deduplicate, fresh, computeSignal, computeRankScore, rankNews, runPipeline, advanceAlerts };

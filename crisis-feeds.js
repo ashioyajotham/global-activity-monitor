@@ -53,6 +53,17 @@ async function fetchJsonWithTimeout(url, timeoutMs = 15000) {
     }
 }
 
+function parseCountryList(raw) {
+    return [...new Set(String(raw || '').split(',').map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean))];
+}
+
+function formatCountrySummary(countries, fallback = 'Unknown') {
+    if (!countries.length) return fallback;
+    if (countries.length === 1) return countries[0];
+    if (countries.length === 2) return `${countries[0]} & ${countries[1]}`;
+    return `${countries[0]} & ${countries.length - 1} countries`;
+}
+
 function parseUsgs(geojson) {
     if (!Array.isArray(geojson?.features)) return [];
     const items = [];
@@ -63,24 +74,27 @@ function parseUsgs(geojson) {
         const [lng, lat] = coords;
         const mag = Number(p.mag);
         const alert = String(p.alert || '').toLowerCase();
+        const elevatedPager = alert === 'yellow' || alert === 'orange' || alert === 'red';
         const tsunami = Number(p.tsunami) === 1;
-        // Filter out routine small tremors: keep M5.5+, or M5.0+ with PAGER alert or tsunami flag
+        // Drop routine offshore tremors: keep M6.0+, or M5.0+ with elevated PAGER alert or tsunami flag
         if (!Number.isFinite(mag)) continue;
-        if (mag < 5.5 && !(mag >= 5.0 && (alert || tsunami))) continue;
+        if (mag < 6.0 && !(mag >= 5.0 && (elevatedPager || tsunami))) continue;
 
-        const score = (mag >= 7.0 || alert === 'red' || alert === 'orange' || tsunami) ? 8
-            : (mag >= 6.0 || alert === 'yellow') ? 5 : 2;
+        const pagerBonus = { yellow: 1.0, orange: 2.0, red: 3.0 }[alert] || 0;
+        const score = Number(Math.min(10, Math.max(1, 2.0 + (mag - 5.0) * 2.2 + pagerBonus + (tsunami ? 1.5 : 0))).toFixed(1));
         const place = String(p.place || 'Unknown region').trim();
         const nearest = findNearest(lat, lng);
         const matchedCountries = extractCountries(place);
         const country = matchedCountries[0] || nearest;
         const publishedAt = Number.isFinite(p.time) ? new Date(p.time).toISOString() : null;
-        const details = [
-            `Magnitude ${mag.toFixed(1)} earthquake`,
-            Number.isFinite(coords[2]) ? `depth ${Math.round(coords[2])} km` : null,
+        const depthKm = Number.isFinite(coords[2]) ? Math.round(coords[2]) : null;
+        const highlights = [
+            `Magnitude ${mag.toFixed(1)}`,
+            depthKm !== null ? `Depth ${depthKm} km` : null,
             alert ? `PAGER ${alert.toUpperCase()}` : null,
-            tsunami ? 'tsunami advisory' : null,
-        ].filter(Boolean).join(' · ');
+            tsunami ? 'Tsunami Advisory' : null,
+        ].filter(Boolean);
+        const details = `${highlights.join(' · ')} recorded near ${place}.`;
 
         items.push({
             title: `M${mag.toFixed(1)} Earthquake — ${place}`,
@@ -102,7 +116,8 @@ function parseUsgs(geojson) {
                 countryName: country?.name || null,
                 precision: 'verified-sensor',
                 evidence: details,
-                actors: ['USGS'],
+                highlights,
+                actors: country?.name ? [country.name, 'USGS'] : ['USGS'],
             },
         });
     }
@@ -120,17 +135,41 @@ function parseGdacs(geojson, nowMs = Date.now()) {
         const [lng, lat] = coords;
         const level = String(p.alertlevel || '').toLowerCase();
         if (level !== 'red' && level !== 'orange') continue;
+        // Slow-burn continental droughts (DR) span months across 10-30 countries;
+        // only surface them at RED alert so acute sudden-onset disasters aren't drowned out.
+        if (p.eventtype === 'DR' && level !== 'red') continue;
 
         const updatedAt = p.datemodified || p.todate || p.fromdate || null;
         const parsedTime = updatedAt ? Date.parse(updatedAt) : NaN;
         if (Number.isFinite(parsedTime) && nowMs - parsedTime > maxAgeMs) continue;
 
         const typeLabel = GDACS_TYPE_LABELS[p.eventtype] || p.eventtype || 'Disaster';
-        const countryText = String(p.country || '').trim();
-        const country = lookupCountry(countryText) || extractCountries(countryText || p.name || '')[0] || findNearest(lat, lng);
-        const score = level === 'red' ? 8 : 5;
-        const title = p.name || `${level.toUpperCase()} ${typeLabel} alert in ${countryText || country?.name || 'region'}`;
-        const snippet = p.description || `${level.toUpperCase()} GDACS ${typeLabel} alert${p.severitydata?.severitytext ? ' — ' + p.severitydata.severitytext : ''}`;
+        const countryList = parseCountryList(p.country);
+        const primaryCountryText = countryList[0] || '';
+        const country = lookupCountry(primaryCountryText) || extractCountries(primaryCountryText || p.name || '')[0] || findNearest(lat, lng);
+        const shortLocation = formatCountrySummary(countryList, country?.name || 'Unknown region');
+        const rawAlertScore = Number(p.alertscore);
+        const score = Number.isFinite(rawAlertScore) && rawAlertScore > 0
+            ? Number(Math.min(9.5, Math.max(4.5, 3.0 + rawAlertScore * 2.2)).toFixed(1))
+            : (level === 'red' ? 8.2 : 5.4);
+        const eventName = String(p.eventname || '').trim();
+        const title = eventName
+            ? `${typeLabel} ${eventName} — ${shortLocation}`
+            : `${level.toUpperCase()} ${typeLabel} Alert — ${shortLocation}`;
+        const severityText = String(p.severitydata?.severitytext || '').replace(/\s+/g, ' ').trim();
+        const started = p.fromdate ? String(p.fromdate).slice(0, 10) : null;
+        const summaryParts = [
+            `${level.toUpperCase()} GDACS ${typeLabel.toLowerCase()} alert affecting ${shortLocation}`,
+            severityText || null,
+            started ? `active since ${started}` : null,
+        ].filter(Boolean);
+        const snippet = summaryParts.join(' · ') + '.';
+        const highlights = [
+            `GDACS ${level.toUpperCase()}`,
+            typeLabel,
+            countryList.length > 2 ? `${countryList.length} countries` : null,
+            severityText ? severityText.slice(0, 60) : null,
+        ].filter(Boolean);
         const url = p.url?.report || `https://www.gdacs.org/report.aspx?eventid=${p.eventid}&eventtype=${p.eventtype}`;
 
         items.push({
@@ -148,12 +187,14 @@ function parseGdacs(geojson, nowMs = Date.now()) {
             _structured: {
                 category: 'Disaster',
                 score,
-                locationName: countryText || country?.name || 'Unknown',
+                locationName: shortLocation,
                 countryCode: country?.code || null,
                 countryName: country?.name || null,
                 precision: 'verified-agency',
                 evidence: snippet,
-                actors: ['GDACS'],
+                highlights,
+                affectedCountries: countryList,
+                actors: countryList.length ? countryList.slice(0, 5) : ['GDACS'],
             },
         });
     }
@@ -230,7 +271,7 @@ function parseEonet(payload, nowMs = Date.now()) {
         const catTitle = ev.categories?.[0]?.title || 'Natural Event';
         const country = extractCountries(ev.title || '')[0] || findNearest(lat, lng);
         const isSevere = /volcano|storm|flood|cyclone|hurricane|typhoon/i.test(catTitle);
-        const score = isSevere ? 5 : 2;
+        const score = isSevere ? 5.5 : 4.0;
         const sourceUrl = ev.sources?.[0]?.url || ev.link || `https://eonet.gsfc.nasa.gov/api/v3/events/${ev.id}`;
         const snippet = `NASA EONET active ${catTitle.toLowerCase()} tracked via satellite/agency telemetry.`;
 

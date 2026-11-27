@@ -20,7 +20,7 @@ test('cross-country attack reports get a target country and impact evidence',()=
     const result=run([article('Russia attacks Ukraine kill six')]);
     assert.equal(result.articles[0].classification.relevance,'relevant');
     assert.equal(result.articles[0].classification.category,'Armed Conflict');
-    assert.equal(result.articles[0].classification.score,8);
+    assert.ok(result.articles[0].classification.score >= 7 && result.articles[0].classification.score <= 8.5);
     assert.equal(result.articles[0].location.country,'UA');
     assert.equal(result.situations[0].locationPrecision,'country-approximate');
 });
@@ -85,15 +85,15 @@ test('query builder groups OR expressions and quotes phrases',()=>{
     const dq=new URL(buildDocQuery('military operation OR missile')).searchParams.get('query');assert.equal(dq,'("military operation" OR missile) sourcelang:english');
 });
 test('Phase 1 regressions: quantifiers, strikes, sports/corporate noise, opinion, cross-outlet clustering, and ranking',()=>{
-    // Quantifiers like "at least" between kill and count must score Armed Conflict 8, not Diplomacy 2
+    // Quantifiers like "at least" between kill and count must score Armed Conflict (continuous casualty scale), not Diplomacy 2
     const gaza=run([article("Israeli attacks kill at least seven Palestinians across Gaza despite 'ceasefire'")]).articles[0];
     assert.equal(gaza.classification.category,'Armed Conflict');
-    assert.equal(gaza.classification.score,8);
+    assert.ok(gaza.classification.score >= 7);
 
-    // Strikes with casualties must score Armed Conflict 8
+    // Strikes with casualties must score Armed Conflict (continuous casualty scale)
     const kyiv=run([article("Russia's strikes on Kyiv, Donetsk kill six after Trump-Zelenskyy talks")]).articles[0];
     assert.equal(kyiv.classification.category,'Armed Conflict');
-    assert.equal(kyiv.classification.score,8);
+    assert.ok(kyiv.classification.score >= 7);
 
     // Sports and corporate cost-cutting must be rejected as irrelevant
     const taekwondo=run([article('Refugee taekwondo athlete Al Hinide targets gold medal at Asian Games')]).articles[0];

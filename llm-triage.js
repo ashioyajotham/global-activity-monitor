@@ -20,7 +20,6 @@ const ALLOWED_CATEGORIES = new Set([
     'Disaster',
     'Diplomacy',
 ]);
-const ALLOWED_SCORES = new Set([2, 5, 8]);
 
 function getConfig() {
     return {
@@ -50,7 +49,7 @@ function buildPrompt(batch) {
         '- "id": string (exact input id)',
         '- "relevant": boolean',
         '- "category": one of ["Armed Conflict","Military Operations","Civil Unrest","Humanitarian Crisis","Disaster","Diplomacy"] or null if irrelevant',
-        '- "severity": integer 8 (mass casualties / major war / declared famine / catastrophic disaster), 5 (active strikes / armed clashes / major disaster / severe unrest / refugee crisis), 2 (protests / sanctions / diplomacy / military posture), or null if irrelevant',
+        '- "severity": continuous number from 1.0 to 10.0 (1 decimal place), or null if irrelevant. Anchors: 1.0-3.5 diplomatic/sanctions/localized protests; 4.0-6.5 active strikes/clashes/moderate disaster/refugee emergency; 7.0-8.5 lethal strikes with casualties/major offensive/declared emergency; 9.0-10.0 mass-casualty war/declared famine/catastrophic M7.5+ disaster',
         '- "locationName": string or null (specific city/region/country where the event occurs, NOT where a politician is speaking)',
         '- "countryCode": 2-letter ISO alpha-2 code (e.g. "UA","PS","SD","IR") or null',
         '- "actors": array of up to 3 key actors/countries/groups involved',
@@ -68,7 +67,8 @@ function validateEntry(entry) {
     const relevant = entry.relevant === true;
     const category = relevant && ALLOWED_CATEGORIES.has(entry.category) ? entry.category : null;
     const rawScore = Number(entry.severity);
-    const score = relevant && category && ALLOWED_SCORES.has(rawScore) ? rawScore : null;
+    const score = relevant && category && Number.isFinite(rawScore) && rawScore >= 1 && rawScore <= 10
+        ? Number(rawScore.toFixed(1)) : null;
     const countryCode = typeof entry.countryCode === 'string' && /^[A-Z]{2}$/i.test(entry.countryCode.trim())
         ? entry.countryCode.trim().toUpperCase() : null;
     const locationName = typeof entry.locationName === 'string' && entry.locationName.trim()
