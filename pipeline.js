@@ -73,6 +73,12 @@ function extractEventFrame(title, snippet, countries) {
         evidence: [action?.[0], impact?.[0]].filter(Boolean),
     };
 }
+function trimExcerpt(text, start, end) {
+    let s = Math.max(0, start), e = Math.min(text.length, end);
+    if (s > 0) { const nextSpace = text.indexOf(' ', s); if (nextSpace !== -1 && nextSpace < start + 20) s = nextSpace + 1; }
+    if (e < text.length) { const prevSpace = text.lastIndexOf(' ', e); if (prevSpace > end - 20) e = prevSpace; }
+    return (s > 0 ? '…' : '') + text.slice(s, e).trim() + (e < text.length ? '…' : '');
+}
 function normalizeArticle(raw, now = new Date().toISOString()) {
     const title = clean(raw.title || raw.name), snippet = clean(raw.snippet);
     const url = canonicalUrl(raw.url || raw.link);
@@ -85,27 +91,54 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
     const specific = candidate && candidate.specificity > 1;
     const validCoords = Number.isFinite(raw.lat) && Number.isFinite(raw.lng) && Math.abs(raw.lat) <= 90 && Math.abs(raw.lng) <= 180;
     const categories = Array.isArray(raw.categories) ? raw.categories.map(c => clean(c).toLowerCase()).filter(Boolean) : [];
+    const authoritative = !!raw._authoritative && !!raw._structured;
+    const triage = raw._triage || null;
+    let location = candidate ? {
+        country: candidate.code, name: specific ? candidate.matchedTerm : candidate.name,
+        countryName: candidate.name, specificity: candidate.specificity || 1,
+        lat: specific && raw._geocoded && validCoords ? raw.lat : candidate.lat,
+        lng: specific && raw._geocoded && validCoords ? raw.lng : candidate.lng,
+        precision: specific && raw._geocoded && validCoords ? 'place-candidate' : 'country-approximate',
+    } : null;
+    if (authoritative && validCoords) {
+        location = {
+            country: raw._structured.countryCode || candidate?.code || 'XX',
+            name: raw._structured.locationName || candidate?.name || 'Unknown',
+            countryName: raw._structured.countryName || candidate?.name || raw._structured.locationName || 'Unknown',
+            specificity: 2,
+            lat: raw.lat,
+            lng: raw.lng,
+            precision: raw._structured.precision || 'verified-agency',
+        };
+    } else if (triage?.relevant && triage.countryCode && Number.isFinite(triage.lat) && Number.isFinite(triage.lng)) {
+        const useGeocoded = raw._geocoded && validCoords;
+        location = {
+            country: triage.countryCode,
+            name: triage.locationName || triage.countryName,
+            countryName: triage.countryName,
+            specificity: triage.locationName && triage.locationName.toLowerCase() !== (triage.countryName || '').toLowerCase() ? 2 : 1,
+            lat: useGeocoded ? raw.lat : triage.lat,
+            lng: useGeocoded ? raw.lng : triage.lng,
+            precision: useGeocoded ? 'place-candidate' : 'country-approximate',
+        };
+    }
     return {
         id: hash(url || `${publisher}:${title.toLowerCase()}`), url, title, snippet, publisher,
         source: raw.source || publisher, language: raw.language || (raw._isDoc ? 'unknown' : 'English'),
         publishedAt: validDate(raw.publishedAt || raw.pubDate), observedAt: validDate(raw.observedAt) || now,
-        ingestedAt: now, provenance: [raw._isGdelt ? 'gdelt-geo' : raw._isDoc ? 'gdelt-doc' : 'rss'],
+        ingestedAt: now, provenance: [authoritative ? (raw._provider || 'agency') : raw._isGdelt ? 'gdelt-geo' : raw._isDoc ? 'gdelt-doc' : 'rss'],
         retrievalThemes: raw._themeId ? [raw._themeId] : [], categories,
-        geoOnly: !!raw._isGdelt, countries: countries.map(c => c.code).sort(),
+        geoOnly: !!raw._isGdelt, authoritative, structured: authoritative ? raw._structured : null, triage,
+        countries: countries.map(c => c.code).sort(),
         eventFrame: frame,
-        location: candidate ? {
-            country: candidate.code, name: specific ? candidate.matchedTerm : candidate.name,
-            countryName: candidate.name, specificity: candidate.specificity || 1,
-            lat: specific && raw._geocoded && validCoords ? raw.lat : candidate.lat,
-            lng: specific && raw._geocoded && validCoords ? raw.lng : candidate.lng,
-            precision: specific && raw._geocoded && validCoords ? 'place-candidate' : 'country-approximate',
-        } : null,
+        location,
     };
 }
 const patterns = {
-    sports: /\b(football|soccer|world cup|champions league|premier league|cricket|rugby|tennis|basketball|olympic|olympics|tournament|goalkeeper|hat.trick|playoffs|taekwondo|gold medal|silver medal|bronze medal|asian games|commonwealth games|world championships?|athletics|boxing|formula 1|f1|grand prix|nba|nfl|nhl|mlb|ufc|golf|marathon|athlete|coach|striker|midfielder|quarterback|matchday|fifa|uefa)\b/i,
-    entertainment: /\b(box office|celebrity|album|movie review|film review|horoscope|video game|esports|grammy|oscars?|emmys?|bafta|cinema|netflix|trailer|soundtrack|bestseller|memoir|biography|wild man of cinema)\b/i,
+    sports: /\b(football|soccer|world cup|champions league|premier league|bundesliga|borussia|dortmund|cricket|rugby|tennis|basketball|ice hockey|hockey|olympic|olympics|tournament|goalkeeper|hat.trick|playoffs|taekwondo|gold medal|silver medal|bronze medal|asian games|commonwealth games|world championships?|athletics|boxing|formula 1|f1|grand prix|nba|nfl|nhl|mlb|ufc|golf|marathon|athlete|coach|striker|midfielder|quarterback|matchday|fifa|uefa|fan pressure)\b/i,
+    entertainment: /\b(box office|celebrity|album|movie review|film review|horoscope|video game|esports|grammy|oscars?|emmys?|bafta|cinema|netflix|trailer|soundtrack|bestseller|memoir|biography|wild man of cinema|bigfoot)\b/i,
     corporate: /\b(cost-cutting|quarterly earnings|shareholders?|stock price|ipo|merger|acquisition|layoffs?|dividend|revenue forecast|upi charges|auto\s?maker|car\s?maker)\b/i,
+    metaphorDisaster: /\b(blue|red|political|electoral|media|cultural|economic)\s+(tsunami|earthquake|wildfire|flood)\b|\b(tsunami|flood)\s+of\b/i,
     historical: /\b(anniversary|commemorat\w*|on this day|in (?:19\d\d|20[01]\d)|history of|historical|decades ago)\b/i,
     opinion: /\b(opinion|editorial|hypothetical|simulation|fictional|novel|commentary|op-ed)\b/i,
     opinionTitle: /^(opinion|editorial|comment|analysis|letters?|review|podcast|what the media)\b/i,
@@ -133,10 +166,36 @@ function classify(article) {
     const title = article.title || '';
     const text = `${title}. ${article.snippet || ''}`;
     const result = { relevance: 'uncertain', category: null, score: null, evidence: [], reasons: [], version: VERSION };
+    if (article.authoritative && article.structured) {
+        const s = article.structured;
+        return {
+            ...result,
+            relevance: 'relevant',
+            category: s.category,
+            score: s.score,
+            evidence: s.evidence ? [{ text: s.evidence, matched: s.category }] : [],
+            reasons: ['authoritative-agency-feed'],
+        };
+    }
+    if (article.triage) {
+        const t = article.triage;
+        if (!t.relevant) {
+            return { ...result, relevance: 'irrelevant', reasons: [`llm-${t.reason || 'filtered'}`], model: t.model };
+        }
+        return {
+            ...result,
+            relevance: 'relevant',
+            category: t.category,
+            score: t.score,
+            evidence: t.evidenceQuote ? [{ text: t.evidenceQuote, matched: t.category }] : [],
+            reasons: ['llm-structured-triage', `llm-${t.reason || 'event'}`],
+            model: t.model,
+        };
+    }
     if (article.geoOnly) return { ...result, reasons: ['location-mention-only'] };
     if (!/^(english|en)$/i.test(article.language)) return { ...result, reasons: ['unsupported-language'] };
     const literalEmergency = /\b(killed|injured|evacuat\w*|bomb (?:exploded|explodes)|gunfire|police fired|state of emergency)\b/i.test(text);
-    const civicContext = /\b(protest(?:s|ers)? (?:against|over)|boycott (?:over|against)|sanctions|diplomatic)\b/i.test(text);
+    const civicContext = /\b(protest(?:s|ers)? (?:against|over)|boycott (?:over|against)|diplomatic (?:boycott|row|crisis))\b/i.test(text);
     const hasNoiseCategory = (article.categories || []).some(c => patterns.noiseCategory.test(c));
     const hasNoiseUrl = patterns.noisePath.test(article.url || '');
     if ((patterns.sports.test(text) || patterns.entertainment.test(text) || hasNoiseCategory || hasNoiseUrl) && !literalEmergency && !civicContext) {
@@ -153,6 +212,9 @@ function classify(article) {
     const matches = titleMatches.length ? titleMatches : RULES.map(([category, score, re]) => ({ category, score, match: text.match(re), inTitle: false })).filter(r => r.match);
     if (!matches.length || negated) return { ...result, reasons: [negated ? 'negated-or-disputed-impact' : 'insufficient-event-context'] };
     const best = matches[0];
+    if (best.category === 'Disaster' && patterns.metaphorDisaster.test(text)) {
+        return { ...result, relevance: 'irrelevant', reasons: ['metaphorical-disaster-language'] };
+    }
     if (best.category === 'Armed Conflict' && /\b(gunfire|bomb (?:exploded|explodes))\b/i.test(best.match[0]) &&
         !/\b(military|troops|army|insurgent|terrorist|stadium|mass casualties|mass evacuation)\b/i.test(text)) {
         return { ...result, reasons: ['violence-without-geopolitical-or-major-crisis-context'] };
@@ -164,7 +226,7 @@ function classify(article) {
     const sourceText = best.inTitle ? title : text;
     const at = best.match.index;
     return { ...result, relevance: 'relevant', category: best.category, score: best.score,
-        evidence: [{ text: sourceText.slice(Math.max(0, at - 65), at + best.match[0].length + 100), matched: best.match[0] }],
+        evidence: [{ text: trimExcerpt(sourceText, at - 65, at + best.match[0].length + 100), matched: best.match[0] }],
         reasons: ['explicit-reported-event', 'provisional-rubric'],
     };
 }
@@ -237,28 +299,31 @@ function buildSituations(articles, previous, now) {
         const match = candidates.find(x => !used.has(x.p.id));
         const id = match ? match.p.id : `sit-${hash(ids.join('|'))}`;
         used.add(id);
-        const eligible = group.filter(a => fresh(a, now) && a.classification.relevance === 'relevant');
+        const eligible = group.filter(a => (a.authoritative || fresh(a, now)) && a.classification.relevance === 'relevant');
         // Syndication and common wire attribution count once, even across domains.
         const independent = [];
         for (const a of eligible) if (a.origin !== 'unknown' && !independent.some(b => a.origin === b.origin || a.storyId === b.storyId)) independent.push(a);
+        const hasAuthoritative = eligible.some(a => a.authoritative);
         const proposed = Math.max(0, ...eligible.map(a => a.classification.score || 0));
         const supporting = independent.filter(a => a.classification.score >= proposed);
-        const confirmed = proposed > 0 && supporting.length >= 2 && !!representative.location;
+        const confirmed = proposed > 0 && (supporting.length >= 2 || hasAuthoritative) && !!representative.location;
         const score = proposed || null;
         const evidenceState = confirmed ? 'confirmed' : 'developing';
-        const newestEvidenceAt = eligible.map(a => a.publishedAt).sort().at(-1) || null;
+        const newestEvidenceAt = eligible.map(a => a.publishedAt).filter(Boolean).sort().at(-1) || null;
         const rankScore = computeRankScore(score, independent.length, newestEvidenceAt, now);
+        const parties = [...new Set(group.flatMap(a => a.triage?.actors || a.structured?.actors || []))].slice(0, 6);
+        const description = representative.triage?.summary || representative.structured?.evidence || representative.title;
         return { id, name: `${representative.location?.name || 'Location uncertain'} · ${representative.classification.category || 'Unclassified report'}`,
             headline: representative.title, lat: representative.location?.lat ?? null, lng: representative.location?.lng ?? null,
             locationKey: locationKey(representative), locationPrecision: representative.location?.precision || 'unknown',
             score, rankScore, status: !confirmed ? 'developing' : score >= 8 ? 'critical' : score >= 5 ? 'elevated' : 'stable',
-            type: representative.classification.category || 'Unclassified', evidenceState, confidence: confirmed ? 'corroborated' : 'unconfirmed',
+            type: representative.classification.category || 'Unclassified', evidenceState, confidence: hasAuthoritative ? 'authoritative' : confirmed ? 'corroborated' : 'unconfirmed',
             sourceDiversity: independent.length, articleCount: new Set(group.map(a => a.storyId)).size,
             articleIds: ids, evidenceIds: supporting.map(a => a.id).sort(),
-            description: representative.title, parties: [], region: representative.location?.name || 'Unknown',
+            description, parties, region: representative.location?.name || 'Unknown',
             topArticles: group.map(a => ({ id: a.id, title: a.title, url: a.url, source: a.publisher, publishedAt: a.publishedAt,
                 classification: a.classification, provenance: a.provenance })),
-            explanation: { rubric: VERSION, provisional: true, reasons: confirmed ? ['two-distinct-reporting-origins'] : ['insufficient-independent-current-evidence'],
+            explanation: { rubric: VERSION, provisional: !hasAuthoritative, reasons: hasAuthoritative ? ['authoritative-agency-feed'] : confirmed ? ['two-distinct-reporting-origins'] : ['insufficient-independent-current-evidence'],
                 evidence: group.flatMap(a => a.classification.evidence.map(e => ({ ...e, articleId: a.id, url: a.url }))) },
             newestEvidenceAt, lastChecked: now, pipelineVersion: VERSION,
             lineage: candidates.filter(x => x.p.id !== id).map(x => ({ id: x.p.id, relation: used.has(x.p.id) ? 'related-or-split' : 'merged-from' })),
@@ -294,20 +359,9 @@ function rankNews(items, situations = [], now = new Date().toISOString()) {
     return ranked.sort((a, b) => b.priority - a.priority || Date.parse(b.pubDate || 0) - Date.parse(a.pubDate || 0));
 }
 function locationKey(a) { return a.location ? `${a.location.country}:${a.location.name}` : null; }
-function runPipeline(raw, { previous = [], now = new Date().toISOString(), model = null } = {}) {
+function runPipeline(raw, { previous = [], now = new Date().toISOString() } = {}) {
     const articles = deduplicate(raw, now);
-    articles.forEach(a => {
-        a.classification = classify(a);
-        if (model && !a.geoOnly && /^(en|english)$/i.test(a.language)) {
-            const prediction = require('./model').predict(model, `${a.title}. ${a.snippet}`);
-            a.modelPrediction = prediction;
-            // A relevance model cannot invent event context, location, or severity.
-            if (a.classification.relevance === 'relevant' && prediction.relevance !== 'relevant') {
-                a.classification = { ...a.classification, relevance: prediction.relevance, score: null,
-                    reasons: [...a.classification.reasons, 'model-relevance-gate'], modelHash: model.hash };
-            }
-        }
-    });
+    articles.forEach(a => { a.classification = classify(a); });
     return { articles, situations: buildSituations(articles, previous, now), pipelineVersion: VERSION };
 }
 function advanceAlerts(situations, state = {}, { successful = true, now = new Date().toISOString() } = {}) {

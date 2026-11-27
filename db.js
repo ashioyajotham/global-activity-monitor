@@ -20,6 +20,7 @@ function init(filename = process.env.DB_PATH || path.join(__dirname, 'monitor.db
         CREATE TABLE IF NOT EXISTS model_versions(hash TEXT PRIMARY KEY, manifest TEXT NOT NULL, recorded_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS shadow_predictions(article_id TEXT NOT NULL, model_hash TEXT NOT NULL, prediction TEXT NOT NULL, baseline TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY(article_id,model_hash));
         CREATE TABLE IF NOT EXISTS geocode_cache(query TEXT PRIMARY KEY, lat REAL, lng REAL, formatted_address TEXT, found INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+        CREATE TABLE IF NOT EXISTS llm_triage_cache(article_id TEXT NOT NULL, model TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(article_id, model));
         CREATE INDEX IF NOT EXISTS evidence_run_time ON evidence_runs(recorded_at);
         CREATE INDEX IF NOT EXISTS evidence_snapshot_id ON evidence_snapshots(situation_id);
         INSERT OR IGNORE INTO schema_migrations VALUES(1, datetime('now'));
@@ -27,7 +28,7 @@ function init(filename = process.env.DB_PATH || path.join(__dirname, 'monitor.db
     for (const table of ['review_labels','review_history']) {
         if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column=>column.name==='article_data')) db.exec(`ALTER TABLE ${table} ADD COLUMN article_data TEXT`);
     }
-    db.prepare("INSERT OR IGNORE INTO schema_migrations VALUES(3,datetime('now'))").run();
+    db.prepare("INSERT OR IGNORE INTO schema_migrations VALUES(4,datetime('now'))").run();
     return db;
 }
 function getState(key, fallback = null) {
@@ -119,7 +120,9 @@ function shadowReport(modelHash) {
 }
 function getCachedGeocode(query) { const r = db.prepare('SELECT * FROM geocode_cache WHERE query=?').get(query); return r ? { lat:r.lat, lng:r.lng, formattedAddress:r.formatted_address, found:!!r.found } : undefined; }
 function setCachedGeocode(query, result) { db.prepare('INSERT INTO geocode_cache(query,lat,lng,formatted_address,found) VALUES(?,?,?,?,?) ON CONFLICT(query) DO UPDATE SET lat=excluded.lat,lng=excluded.lng,formatted_address=excluded.formatted_address,found=excluded.found').run(query,result?.lat??null,result?.lng??null,result?.formattedAddress??null,result?1:0); }
-function getStats() { return { snapshots: db.prepare('SELECT count(*) n FROM evidence_snapshots').get().n, articles: db.prepare('SELECT count(*) n FROM evidence_articles').get().n, providerResponses: db.prepare('SELECT count(*) n FROM provider_responses').get().n, reviewed: db.prepare('SELECT count(*) n FROM review_labels').get().n, escalations: db.prepare('SELECT count(*) n FROM evidence_alerts').get().n, schemaVersion: 3 }; }
+function getCachedTriage(articleId, model) { const r = db.prepare('SELECT data FROM llm_triage_cache WHERE article_id=? AND model=?').get(articleId, model); return r ? JSON.parse(r.data) : null; }
+function setCachedTriage(articleId, model, data, now = new Date().toISOString()) { db.prepare('INSERT INTO llm_triage_cache(article_id,model,data,created_at) VALUES(?,?,?,?) ON CONFLICT(article_id,model) DO UPDATE SET data=excluded.data,created_at=excluded.created_at').run(articleId, model, JSON.stringify(data), now); }
+function getStats() { return { snapshots: db.prepare('SELECT count(*) n FROM evidence_snapshots').get().n, articles: db.prepare('SELECT count(*) n FROM evidence_articles').get().n, providerResponses: db.prepare('SELECT count(*) n FROM provider_responses').get().n, triaged: db.prepare('SELECT count(*) n FROM llm_triage_cache').get().n, escalations: db.prepare('SELECT count(*) n FROM evidence_alerts').get().n, schemaVersion: 4 }; }
 function cleanup(days = 30) {
     db.transaction(() => {
         db.prepare(`DELETE FROM evidence_links WHERE run_id IN (SELECT id FROM evidence_runs WHERE julianday(recorded_at)<julianday('now',?))`).run(`-${days} days`);
@@ -131,4 +134,4 @@ function cleanup(days = 30) {
 }
 function close() { if (db) { db.close(); db = null; } }
 module.exports = { init, close, getState, setState, storeCycle, getTrend, getAlerts, reviewQueue, saveLabel, exportLabels,
-    reviewStats, recordModel, recordShadow, shadowReport, getCachedGeocode, setCachedGeocode, getStats, cleanup, CATEGORIES };
+    reviewStats, recordModel, recordShadow, shadowReport, getCachedGeocode, setCachedGeocode, getCachedTriage, setCachedTriage, getStats, cleanup, CATEGORIES };

@@ -1,17 +1,14 @@
 {
   "name": "global-activity-monitor",
-  "version": "5.0.0",
-  "description": "Evidence-backed news monitor with provisional severity and reviewed local classification",
+  "version": "5.2.0",
+  "description": "Hybrid geopolitical & crisis monitor combining authoritative feeds, RSS/GDELT, and optional Gemini structured triage",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
     "cleanup": "node -e \"require('./db').init(); require('./db').cleanup(30); require('./db').close();\"",
     "test": "node --test tests/*.test.js",
-    "replay": "node scripts/replay.js",
-    "review:freeze": "node scripts/freeze-review.js",
-    "model:parity": "node scripts/model-parity.js",
-    "model:promote": "node scripts/promote-model.js"
+    "replay": "node scripts/replay.js"
   },
   "dependencies": {
     "better-sqlite3": "13.0.3",

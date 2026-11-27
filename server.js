@@ -12,11 +12,12 @@ const { WebSocketServer } = require('ws');
 const http = require('node:http');
 const { timingSafeEqual, createHash } = require('node:crypto');
 const { fetchAllNews } = require('./feeds');
+const { fetchCrisisFeeds } = require('./crisis-feeds');
+const { triageRawItems, getConfig: llmConfig } = require('./llm-triage');
 const { THEME_GROUPS, buildGeoQuery, buildDocQuery, parseGeoResponse, parseDocResponse } = require('./discovery');
 const { runPipeline, advanceAlerts, VERSION, WINDOW_MS, classify, normalizeArticle, rankNews } = require('./pipeline');
 const db = require('./db');
 const { geocodePlace, isEnabled: geocodingEnabled } = require('./geocoding');
-const { loadModel, predict, promotionAllowed } = require('./model');
 const PASSWORD = process.env.AUTH_PASSWORD || '';
 const USER = process.env.AUTH_USER || 'monitor';
 const PORT = Number(process.env.PORT || 4000);
@@ -82,16 +83,17 @@ async function fetchGdelt() {
     }
     return { events, sources, providerResponses };
 }
-function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, now = () => new Date().toISOString() } = {}) {
+function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, fetchCrisisImpl = fetchCrisisFeeds, triageImpl = triageRawItems, now = () => new Date().toISOString() } = {}) {
     const app = express();
     app.disable('x-powered-by');
     app.use((req,res,next) => {
-        if (req.path === '/api/health' || authenticated(req)) return next();
+        if (req.path === '/api/health' || req.path === '/favicon.ico' || authenticated(req)) return next();
         res.set('WWW-Authenticate','Basic realm="Monitor"').status(401).send('Authentication required');
     });
     app.use(express.json({ limit:'32kb' }));
-    // Explicit public allowlist: no .env, database, source files, or model artifacts.
+    // Explicit public allowlist: no .env, database, or source files.
     app.get('/', (_,res) => res.sendFile(path.join(__dirname,'index.html')));
+    app.get('/favicon.ico', (_,res) => res.status(204).end());
     app.use('/assets',express.static(path.join(__dirname,'public'), { dotfiles:'deny', index:false }));
     const reviewAccess = (req,res,next) => {
         if (!localRequest(req) && !PASSWORD) return res.status(403).json({ error:'Review access requires localhost or authentication' });
@@ -102,27 +104,19 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
         }
         next();
     };
-    app.get('/review',reviewAccess,(_,res) => res.sendFile(path.join(__dirname,'public/review.html')));
     let latest = db.getState('latest', { situations:[], health:{ status:'bootstrap', sources:[] }, recordedAt:null });
     let news = [], newsHealth = { status:'bootstrap' }, newsFetchedAt = null, fetchingNews = null, discovering = null;
-    let wss = null, model = null;
-    if (process.env.MODEL_PATH) {
-        try { model = loadModel(process.env.MODEL_PATH); db.recordModel({ hash:model.hash, version:model.version, path:process.env.MODEL_PATH }); }
-        catch (error) { console.error('[model] Disabled:',error.message); }
-    }
-    const mode = process.env.CLASSIFIER_MODE === 'model' ? 'model' : 'rules';
-    const promoted = model && mode === 'model' && promotionAllowed(model,process.env.MODEL_PROMOTION_PATH,db.shadowReport(model.hash));
-    if (mode === 'model' && !promoted) console.error('[model] Promotion gates unmet; using rules');
+    let wss = null, lastTriage = { enabled: !!llmConfig().apiKey, model: llmConfig().model };
     function envelope() {
         const timestamp = now();
         const stale = !latest.recordedAt || Date.parse(timestamp) - Date.parse(latest.recordedAt) > STALE_MS || latest.health.status === 'failed';
         const activities = latest.situations.map(s => ({ ...s,
-            evidenceState: stale || !s.newestEvidenceAt || Date.parse(timestamp) - Date.parse(s.newestEvidenceAt) > WINDOW_MS ? 'developing' : s.evidenceState,
+            evidenceState: stale || (!s.explanation?.reasons?.includes('authoritative-agency-feed') && (!s.newestEvidenceAt || Date.parse(timestamp) - Date.parse(s.newestEvidenceAt) > WINDOW_MS)) ? 'developing' : s.evidenceState,
             stale,
         })).map(s => ({ ...s, status: s.evidenceState === 'confirmed' ? s.status : 'developing' }));
-        return { activities, count:activities.length, pipelineVersion:VERSION, classifier:promoted ? model.hash : 'rules',
+        return { activities, count:activities.length, pipelineVersion:VERSION, classifier:lastTriage.enabled ? `hybrid:${lastTriage.model}` : 'rules',
             source:!latest.recordedAt ? 'bootstrap' : stale ? 'stale' : latest.health.status === 'ok' ? 'live' : latest.health.status,
-            lastFetch:latest.recordedAt, health:{ ...latest.health, stale, news:newsHealth }, model: model ? { hash:model.hash, mode:promoted ? 'model' : 'shadow' } : null };
+            lastFetch:latest.recordedAt, health:{ ...latest.health, stale, news:newsHealth, triage:lastTriage } };
     }
     function broadcast(data) { if (wss) for (const c of wss.clients) if (c.readyState === 1) c.send(JSON.stringify(data)); }
     function filteredNews() { return rankNews(news, latest.situations, now()).slice(0, 100); }
@@ -144,9 +138,12 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
         discovering = (async () => {
             try {
                 if (!newsFetchedAt || Date.parse(now()) - Date.parse(newsFetchedAt) >= 5 * 60000) await refreshNews();
-                const gdelt = await fetchGdeltImpl();
+                const [gdelt, crisis] = await Promise.all([
+                    fetchGdeltImpl(),
+                    fetchCrisisImpl().catch(err => ({ events: [], sources: [{ id: 'crisis', status: 'failed', error: err.message }] })),
+                ]);
                 const timestamp = now();
-                const sources = [...gdelt.sources,{ id:'rss', status:newsHealth.status === 'ok' ? 'ok' : newsHealth.status, ...newsHealth }];
+                const sources = [...(crisis.sources || []), ...gdelt.sources, { id:'rss', status:newsHealth.status === 'ok' ? 'ok' : newsHealth.status, ...newsHealth }];
                 const failed = sources.filter(s => !['ok'].includes(s.status)).length;
                 const status = sources.every(s => ['failed','rate-limited','timeout'].includes(s.status)) ? 'failed' : failed ? 'partial' : 'ok';
                 if (status === 'failed') {
@@ -156,21 +153,19 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
                     latest = { ...latest, health:{ status,sources } }; db.setState('latest',latest);
                     broadcast({ type:'activities_update',...envelope() }); return envelope();
                 }
-                const raw = [...gdelt.events,...news];
-                // Optional precise geocoding is only attempted after relevance, on every article provider.
+                const raw = [...(crisis.events || []), ...gdelt.events, ...news];
+                // Optional batched LLM structured triage (cached permanently in SQLite; fail-open to rules).
+                lastTriage = await triageImpl(raw, { db, normalizeArticle, now });
+                // Optional precise geocoding on relevant news articles with a specific city/region candidate.
                 if (geocodingEnabled()) for (const item of raw) {
-                    const article = normalizeArticle(item,timestamp);
+                    if (item._authoritative || item._geocoded) continue;
+                    const article = normalizeArticle(item, timestamp);
                     if (classify(article).relevance !== 'relevant') continue;
-                    const locations = require('./countries-data').extractCountries(`${article.title} ${article.snippet}`);
-                    if (locations.length !== 1 || locations[0].specificity <= 1) continue;
-                    const loc = locations[0], coords = await geocodePlace(loc.matchedTerm,loc.name,loc.code);
-                    if (coords) Object.assign(item,{lat:coords.lat,lng:coords.lng,_geocoded:true});
+                    if (!article.location || (article.location.specificity || 1) <= 1) continue;
+                    const coords = await geocodePlace(article.location.name, article.location.countryName || article.location.name, article.location.country);
+                    if (coords) Object.assign(item, { lat: coords.lat, lng: coords.lng, _geocoded: true });
                 }
-                const result = runPipeline(raw,{ previous:db.getState('identities',latest.situations), now:timestamp, model:promoted ? model : null });
-                if (model) for (const a of result.articles) {
-                    if (a.geoOnly || !/^(en|english)$/i.test(a.language)) continue;
-                    db.recordShadow(a,model.hash,predict(model,`${a.title}. ${a.snippet}`),timestamp);
-                }
+                const result = runPipeline(raw, { previous:db.getState('identities',latest.situations), now:timestamp });
                 const alerts = advanceAlerts(result.situations,db.getState('alertState',{}),{ successful:status === 'ok', now:timestamp });
                 const health = { status,sources };
                 db.storeCycle(result,health,alerts.state,alerts.alerts,timestamp,gdelt.providerResponses || []);
@@ -199,7 +194,6 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
     app.get('/api/review',reviewAccess,(req,res) => res.json({items:db.reviewQueue(positive(req.query.limit,25,100),Math.max(0,Number(req.query.offset)||0),req.query.reviewed === 'true')}));
     app.get('/api/review/export',reviewAccess,(_,res) => res.json({pipelineVersion:VERSION,items:db.exportLabels()}));
     app.post('/api/review/:id',reviewAccess,(req,res,next) => { try { res.json(db.saveLabel(req.params.id,req.body.label,req.body.revision)); } catch(error) { next(error); } });
-    app.get('/api/model/shadow',reviewAccess,(_,res) => res.json({model:model?.hash || null,rows:model ? db.shadowReport(model.hash) : []}));
     app.use((error,req,res,next) => { res.status(error.status || 500).json({error:error.status ? error.message : 'Internal error'}); });
     return { app, runDiscovery, refreshNews, envelope, attachWebSocket(server) {
         wss = new WebSocketServer({noServer:true});

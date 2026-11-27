@@ -24,7 +24,7 @@ test('additive migration preserves legacy data; empty cycles, labels, relationsh
 });
 test('API uses public allowlist, common envelope, safe review writes, and single-flight discovery',async()=>{
     db.init(':memory:');let calls=0,time=now,items=raw,failed=false;
-    const controller=createApp({now:()=>time,fetchNewsImpl:async()=>({items,health:{success:failed?0:1,failed:failed?1:0}}),fetchGdeltImpl:async()=>{calls++;await new Promise(r=>setTimeout(r,10));return{events:[],sources:[{id:'test',status:failed?'failed':'ok'}]};}});
+    const controller=createApp({now:()=>time,fetchNewsImpl:async()=>({items,health:{success:failed?0:1,failed:failed?1:0}}),fetchCrisisImpl:async()=>({events:[],sources:[]}),fetchGdeltImpl:async()=>{calls++;await new Promise(r=>setTimeout(r,10));return{events:[],sources:[{id:'test',status:failed?'failed':'ok'}]};}});
     const server=http.createServer(controller.app);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     const origin='http://127.0.0.1:'+server.address().port;
     try{

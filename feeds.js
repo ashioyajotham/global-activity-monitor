@@ -29,9 +29,6 @@ const FEEDS = [
     { name: 'NPR World', url: 'https://feeds.npr.org/1004/rss.xml' },
     { name: 'DW News', url: 'https://rss.dw.com/rdf/rss-en-all' },
 
-    // Humanitarian / crisis wire
-    { name: 'ReliefWeb', url: 'https://reliefweb.int/updates/rss.xml' },
-
     // Independent / investigative
     { name: 'The Intercept', url: 'https://theintercept.com/feed/?rss' },
     { name: 'Declassified UK', url: 'https://declassifieduk.org/feed/' },
