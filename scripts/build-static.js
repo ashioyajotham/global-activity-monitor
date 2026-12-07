@@ -17,8 +17,9 @@ const { fetchAllNews } = require('../feeds');
 const { fetchCrisisFeeds } = require('../crisis-feeds');
 const { fetchGdelt, summarizeProviders } = require('../server');
 const { triageRawItems, getConfig: llmConfig } = require('../llm-triage');
+const { embedArticles } = require('../embeddings');
 const { geocodePlace, isEnabled: geocodingEnabled } = require('../geocoding');
-const { runPipeline, advanceAlerts, rankNews, classify, normalizeArticle, VERSION } = require('../pipeline');
+const { runPipeline, advanceAlerts, rankNews, classify, normalizeArticle, deduplicate, VERSION } = require('../pipeline');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
@@ -48,11 +49,15 @@ async function collectData(timestamp) {
         };
     }
 
+    const feedState = db.getState('feedCadence', {});
     const [newsSettled, crisisSettled, gdeltSettled] = await Promise.allSettled([
-        fetchAllNews(),
+        fetchAllNews({ feedState }),
         fetchCrisisFeeds(),
         fetchGdelt(),
     ]);
+    if (newsSettled.status === 'fulfilled' && newsSettled.value.feedState) {
+        db.setState('feedCadence', newsSettled.value.feedState);
+    }
 
     const newsResult = newsSettled.status === 'fulfilled'
         ? { items: newsSettled.value.items, health: { status: newsSettled.value.health.failed === 0 ? 'ok' : newsSettled.value.health.success ? 'partial' : 'failed', ...newsSettled.value.health } }
@@ -100,11 +105,21 @@ async function main() {
             }
         }
 
+        const embeddingsById = new Map();
+        if (!dryRun) {
+            const preArticles = deduplicate(raw, timestamp);
+            preArticles.forEach(a => { a.classification = classify(a); });
+            await embedArticles(preArticles, { db, now: () => timestamp });
+            for (const a of preArticles) if (a.embedding) embeddingsById.set(a.id, a.embedding);
+        }
+
         const previous = db.getState('identities', []);
         const result = runPipeline(raw, {
             previous,
             now: timestamp,
             history: db.getRecentMomentum(3, timestamp),
+            countryBaselines: db.getCountryBaselines(timestamp, 30),
+            embeddingsById,
         });
         const coreHealthy = newsResult.health.status !== 'failed';
         const alerts = advanceAlerts(result.situations, db.getState('alertState', {}), { successful: coreHealthy, now: timestamp });

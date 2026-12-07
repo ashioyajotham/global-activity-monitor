@@ -22,8 +22,9 @@ const { timingSafeEqual, createHash } = require('node:crypto');
 const { fetchAllNews } = require('./feeds');
 const { fetchCrisisFeeds } = require('./crisis-feeds');
 const { triageRawItems, getConfig: llmConfig } = require('./llm-triage');
+const { embedArticles } = require('./embeddings');
 const { THEME_GROUPS, buildGeoQuery, buildDocQuery, parseGeoResponse, parseDocResponse } = require('./discovery');
-const { runPipeline, advanceAlerts, VERSION, WINDOW_MS, classify, normalizeArticle, rankNews } = require('./pipeline');
+const { runPipeline, advanceAlerts, VERSION, WINDOW_MS, classify, normalizeArticle, deduplicate, rankNews } = require('./pipeline');
 const db = require('./db');
 const { geocodePlace, isEnabled: geocodingEnabled } = require('./geocoding');
 
@@ -158,7 +159,7 @@ function summarizeProviders(sources) {
     return byFamily;
 }
 
-function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, fetchCrisisImpl = fetchCrisisFeeds, triageImpl = triageRawItems, now = () => new Date().toISOString() } = {}) {
+function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, fetchCrisisImpl = fetchCrisisFeeds, triageImpl = triageRawItems, embedImpl = embedArticles, now = () => new Date().toISOString() } = {}) {
     const app = express();
     app.disable('x-powered-by');
 
@@ -226,7 +227,9 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
         if (fetchingNews) return fetchingNews;
         fetchingNews = (async () => {
             try {
-                const result = await fetchNewsImpl();
+                const feedState = db.getState('feedCadence', {});
+                const result = await fetchNewsImpl({ feedState, now: () => Date.parse(now()) });
+                if (result.feedState) db.setState('feedCadence', result.feedState);
                 const status = result.health.failed === 0 ? 'ok' : result.health.success ? 'partial' : 'failed';
                 newsHealth = { status, ...result.health };
                 if (status !== 'failed') { news = result.items; newsFetchedAt = now(); }
@@ -282,11 +285,21 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
                     }
                 }
 
+                // Pre-classify & embed relevant articles (cached permanently in SQLite; fail-open to IDF similarity)
+                const preArticles = deduplicate(raw, timestamp);
+                preArticles.forEach(a => { a.classification = classify(a); });
+                const embedStats = await embedImpl(preArticles, { db, now });
+                const embeddingsById = new Map();
+                for (const a of preArticles) if (a.embedding) embeddingsById.set(a.id, a.embedding);
+
                 const result = runPipeline(raw, {
                     previous: db.getState('identities', latest.situations),
                     now: timestamp,
                     history: db.getRecentMomentum(3, timestamp),
+                    countryBaselines: db.getCountryBaselines(timestamp, 30),
+                    embeddingsById,
                 });
+                lastTriage = { ...lastTriage, embeddings: embedStats };
                 const alerts = advanceAlerts(result.situations, db.getState('alertState', {}), { successful: coreHealthy, now: timestamp });
                 const health = { status: status === 'live' ? 'ok' : status, sources };
                 db.storeCycle(result, health, alerts.state, alerts.alerts, timestamp, gdelt.providerResponses || []);
@@ -360,7 +373,7 @@ async function start() {
     const safeCleanup = () => { try { db.cleanup(30); } catch (e) { console.error('[cleanup]', e.message); } };
     const timers = [
         setInterval(controller.runDiscovery, 10 * 60000),
-        setInterval(controller.refreshNews, 5 * 60000),
+        setInterval(controller.refreshNews, 3 * 60000),
         setInterval(safeCleanup, 24 * 60 * 60000),
     ];
     await controller.refreshNews();

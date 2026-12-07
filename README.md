@@ -4,21 +4,23 @@ An OSINT geopolitical & global crisis monitor combining **authoritative agency f
 
 ---
 
-## Architecture (`evidence-v1` v5.3)
+## Architecture (`evidence-v1` v5.4)
 
 - **Authoritative Crisis Feeds ([crisis-feeds.js](file:///Users/ashioyajotham/global-activity-monitor/crisis-feeds.js))**
   - **USGS Earthquakes**: M6.0+ or M5.0+ with elevated PAGER (`yellow`/`orange`/`red`) or tsunami advisories, continuous physical severity scaling.
   - **GDACS**: Acute Orange/Red disaster alerts (cyclones, floods, earthquakes, volcanoes, wildfires) using continuous `alertscore` scaling.
   - **NASA EONET v3**: Satellite-tracked severe storms, volcanoes, floods, and wildfires (Point & Polygon support, intensity scaling).
   - **Optional ReliefWeb v2 (UN OCHA)**: Enabled when `RELIEFWEB_APPNAME` is set.
-- **News Ingestion & Theater Attribution ([feeds.js](file:///Users/ashioyajotham/global-activity-monitor/feeds.js), [discovery.js](file:///Users/ashioyajotham/global-activity-monitor/discovery.js), [countries-data.js](file:///Users/ashioyajotham/global-activity-monitor/countries-data.js))**
-  - **12 international/regional RSS feeds** (every 5m) + **4 consolidated English GDELT DOC 2.0 queries** (every 10m).
-  - **175+ sovereign states**, sub-national conflict theaters (`Balochistan`, `Plateau State`, `Khan Younis`, `Donetsk`, `Kherson`, `El Fasher`, etc.), **maritime chokepoints** (`Strait of Hormuz`, `Gulf of Oman`, `Red Sea`, `South China Sea`), **demonyms**, and **non-state OSINT actors** (`Hamas`, `Hezbollah`, `Houthis`, `RSF`, `IDF`, `M23`), with an 800 km ocean-basin cap on reverse geocoding.
-- **OSINT Classification, Corroboration & Dynamic Signal Ranking ([pipeline.js](file:///Users/ashioyajotham/global-activity-monitor/pipeline.js), [llm-triage.js](file:///Users/ashioyajotham/global-activity-monitor/llm-triage.js))**
-  - Strict kinetic qualifiers for `Armed Conflict` (rejecting wildlife/medical/street-crime/cyber incidents, retrospective features, and snippet-hijacked diplomatic speeches/accusations).
-  - Multi-source corroboration across independent reporting origins (`2+` distinct origins to confirm news-derived situations; direct confirmation for authoritative agency feeds).
-  - Continuous `1.0–10.0` severity + smooth 6-hour exponential recency decay + logarithmic corroboration + trailing 3-hour SQLite momentum (`↑ RISING` / `↓ COOLING`).
-  - Curated non-repetitive **Situation Briefs**, **Key Signals & Actors**, and a **48-hour OSINT-only News River**.
+- **Adaptive News Ingestion & GDELT GKG Themes ([feeds.js](file:///Users/ashioyajotham/global-activity-monitor/feeds.js), [discovery.js](file:///Users/ashioyajotham/global-activity-monitor/discovery.js))**
+  - **12 international/regional RSS feeds** with conditional HTTP `ETag` / `If-Modified-Since` (`304 Not Modified`) caching and adaptive `3m`–`30m` publish-cadence polling.
+  - **4 consolidated English GDELT DOC 2.0 queries** combining GKG taxonomic themes (`theme:ARMEDCONFLICT`, `theme:TERROR`, `theme:NATURAL_DISASTER`, `theme:CRISISLEX_CRISISLEXREC`, `theme:PROTEST`, `theme:SANCTIONS`) with targeted kinetic phrases.
+- **Offline Geospatial Engine ([geo-engine.js](file:///Users/ashioyajotham/global-activity-monitor/geo-engine.js), [countries-data.js](file:///Users/ashioyajotham/global-activity-monitor/countries-data.js))**
+  - **34,269-city GeoNames `cities15000` offline gazetteer** (`data/cities.json`) disambiguating homonyms (`Tripoli, LY` vs `Tripoli, LB`) by `(countryCodeHint, population)`.
+  - **Exact Natural Earth `110m` TopoJSON point-in-polygon reverse geocoding** (`data/world-110m.json` + 85 km coastal/island buffer), resolving peripheral territories like Kamchatka to Russia and open-ocean epicenters to their true ocean basin (`OC`).
+- **Semantic Clustering, Corroboration & Anomaly Surge Ranking ([pipeline.js](file:///Users/ashioyajotham/global-activity-monitor/pipeline.js), [llm-triage.js](file:///Users/ashioyajotham/global-activity-monitor/llm-triage.js), [embeddings.js](file:///Users/ashioyajotham/global-activity-monitor/embeddings.js))**
+  - **8-Category OSINT Taxonomy**: `Armed Conflict`, `Terrorism & Insurgency`, `Military Operations`, `Geopolitical Tension`, `Diplomacy`, `Civil Unrest`, `Humanitarian Crisis`, `Disaster`.
+  - **3-Tier Semantic Clustering**: Gemini 4 Carbon (`gemini-4-carbon`) canonical `incidentKey` → Gemini Embedding 2 (`gemini-embedding-2`) 256d SQLite-cached cosine similarity (`>= 0.76`) → corpus IDF-weighted rare-token similarity fallback.
+  - **Category-Aware Decay & Laplace-Smoothed Country Anomaly Surges**: Half-lives tuned per category (`6h` kinetic combat to `18h` disasters/humanitarian) + 30-day rolling country activity baseline (`getCountryBaselines`) surfacing quiet-theater flare-ups (`↑ ANOMALOUS SURGE`).
 
 ---
 
@@ -53,7 +55,8 @@ The app supports **Dual-Mode Hosting**:
 
 ## Scripts
 
-- `npm test` — Run unit, OSINT classification, theater attribution, storage, and static-build tests.
+- `npm test` — Run unit, OSINT classification, geospatial polygon/gazetteer, semantic embedding, storage, and static-build tests.
+- `npm run build:gazetteer` — Rebuild offline `data/cities.json` (GeoNames `cities15000`) and `data/world-110m.json` / `public/world-110m.json`.
 - `npm run build:static` — Generate static Dual-Mode `dist/` bundle (`--dry-run` for offline test build).
 - `npm run cleanup` — Prune snapshots and unreferenced articles older than 30 days.
 

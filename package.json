@@ -1,11 +1,12 @@
 {
   "name": "global-activity-monitor",
-  "version": "5.3.0",
-  "description": "OSINT geopolitical & crisis monitor combining authoritative feeds, multi-outlet news, optional Gemini triage, and Dual-Mode GitHub Pages deployment",
+  "version": "5.4.0",
+  "description": "OSINT geopolitical & crisis monitor with offline 34k-city GeoNames + Natural Earth polygon geo-engine, Gemini triage + 256d semantic clustering, Laplace-smoothed country anomaly surges, and Dual-Mode GitHub Pages deployment",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
+    "build:gazetteer": "node scripts/build-gazetteer.js",
     "build:static": "node scripts/build-static.js",
     "cleanup": "node -e \"require('./db').init(); require('./db').cleanup(30); require('./db').close();\"",
     "test": "node --test tests/*.test.js",

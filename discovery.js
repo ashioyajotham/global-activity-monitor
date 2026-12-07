@@ -5,25 +5,25 @@ const THEME_GROUPS = [
         id: 'armed-conflict',
         label: 'Armed Conflict & Military',
         geoQuery: 'killed OR airstrike OR shelling OR bombing OR missile strike OR troops deployed',
-        docQuery: 'killed OR airstrike OR shelling OR bombing OR missile strike OR troops deployed',
+        docQuery: 'theme:ARMEDCONFLICT OR theme:MILITARY OR airstrike OR shelling OR missile strike',
+    },
+    {
+        id: 'terrorism-insurgency',
+        label: 'Terrorism & Insurgency',
+        geoQuery: 'terrorist attack OR car bomb OR suicide bomb OR militant attack OR hostage',
+        docQuery: 'theme:TERROR OR theme:REBELLION OR car bomb OR militant attack OR hostage',
     },
     {
         id: 'humanitarian-disaster',
         label: 'Humanitarian & Disasters',
         geoQuery: 'humanitarian crisis OR famine OR refugee OR mass evacuation OR earthquake OR flooding',
-        docQuery: 'humanitarian crisis OR famine OR refugee OR mass evacuation OR earthquake OR flooding',
+        docQuery: 'theme:NATURAL_DISASTER OR theme:CRISISLEX_CRISISLEXREC OR famine OR mass evacuation',
     },
     {
-        id: 'civil-unrest',
-        label: 'Civil Unrest & Coups',
-        geoQuery: 'protest OR riot OR uprising OR coup OR martial law OR state of emergency',
-        docQuery: 'protest OR riot OR uprising OR coup OR martial law OR state of emergency',
-    },
-    {
-        id: 'security-diplomacy',
-        label: 'Security & Diplomacy',
-        geoQuery: 'sanctions OR ceasefire OR peace talks OR nuclear weapon OR terrorist attack',
-        docQuery: 'sanctions OR ceasefire OR peace talks OR nuclear weapon OR terrorist attack',
+        id: 'unrest-security',
+        label: 'Civil Unrest & Security Tension',
+        geoQuery: 'protest OR riot OR uprising OR coup OR martial law OR sanctions OR blockade',
+        docQuery: 'theme:PROTEST OR theme:SANCTIONS OR coup OR martial law OR blockade',
     },
 ];
 

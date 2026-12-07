@@ -368,8 +368,13 @@
 
         pathGenerator = d3.geoPath().projection(projection);
 
-        // Load world geometry from CDN (Natural Earth 110m, ~100KB)
-        const world = await d3.json('https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json');
+        // Load world geometry locally first (zero CDN failure risk), falling back to jsDelivr CDN
+        let world;
+        try {
+            world = await d3.json('./assets/world-110m.json');
+        } catch {
+            world = await d3.json('https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json');
+        }
         const countries = topojson.feature(world, world.objects.countries);
         const borders = topojson.mesh(world, world.objects.countries, (a, b) => a !== b);
         countryFeatures = countries.features;
@@ -560,6 +565,7 @@
         if (p === 'verified-sensor') return 'Verified sensor telemetry';
         if (p === 'verified-agency') return 'Official agency coordinates';
         if (p === 'place-candidate') return 'Geocoded place mention';
+        if (p === 'geonames-city') return 'GeoNames city coordinates';
         if (p === 'subnational-theater') return 'Sub-national theater';
         if (p === 'maritime-theater') return 'Maritime theater';
         if (p === 'country-approximate') return 'Country-level mention';
@@ -597,7 +603,8 @@
         node('span', (act.score ?? '—') + ' / 10 severity', 'panel-score-badge', badges);
         const sb = act.signalBreakdown || null;
         if (sb && Number.isFinite(sb.rawSignal)) node('span', 'Signal ' + sb.rawSignal.toFixed(1), 'panel-score-badge', badges);
-        if (sb?.momentum === 'rising') node('span', '↑ RISING', 'dossier-chip signal', badges);
+        if (sb?.momentum === 'anomalous') node('span', '↑ ANOMALOUS SURGE', 'dossier-chip signal', badges);
+        else if (sb?.momentum === 'rising') node('span', '↑ RISING', 'dossier-chip signal', badges);
         else if (sb?.momentum === 'cooling') node('span', '↓ COOLING', 'panel-score-badge', badges);
 
         // Executive Situation Brief (non-redundant curated summary)
@@ -622,9 +629,10 @@
         if (sb) {
             const parts = [
                 `Signal ${sb.rawSignal}`,
-                `Recency ${Math.round(sb.recencyFactor * 100)}%`,
+                `Recency ${Math.round(sb.recencyFactor * 100)}% (${sb.halfLifeHours || 6}h τ)`,
                 sb.corroborationFactor > 0 ? `Corroboration +${sb.corroborationFactor}` : null,
                 sb.velocityBonus > 0 ? `Velocity +${sb.velocityBonus}` : null,
+                sb.anomalyBonus > 0 ? `Country Surge +${sb.anomalyBonus}` : null,
             ].filter(Boolean).join(' · ');
             node('div', parts, 'dossier-v-sub', sevBox);
         }

@@ -11,6 +11,7 @@
  */
 
 const { lookupCountry } = require('./countries-data');
+const { resolvePlace } = require('./geo-engine');
 
 const ALLOWED_CATEGORIES = new Set([
     'Armed Conflict',
@@ -26,7 +27,7 @@ const ALLOWED_CATEGORIES = new Set([
 function getConfig() {
     return {
         apiKey: process.env.GEMINI_API_KEY || '',
-        model: process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite',
+        model: process.env.GEMINI_MODEL || 'gemini-4-carbon',
         batchSize: Math.max(1, Math.min(25, parseInt(process.env.LLM_BATCH_SIZE || '15', 10) || 15)),
         dailyBudget: Math.max(1, parseInt(process.env.LLM_DAILY_BUDGET || '500', 10) || 500),
     };
@@ -46,14 +47,16 @@ function buildPrompt(batch) {
     return [
         'You are a strict geopolitical event triage classifier for a global situation monitor.',
         'For each input news article, classify whether it reports a REAL, CURRENT geopolitical, security, humanitarian, or major natural-disaster event.',
-        'Reject sports, entertainment, metaphorical language (e.g. "political tsunami", "election battle"), corporate/business earnings, opinion/editorial commentary, historical anniversaries, and negated/denied events (e.g. "no casualties").',
+        'Reject sports, entertainment, metaphorical language (e.g. "political tsunami", "election battle"), routine domestic/street crime (murders, stabbings, subway/bar assaults), single-vehicle road/boating crashes, wildlife attacks, individual medical emergencies, corporate/business earnings, opinion/editorial commentary, historical anniversaries, and negated/denied events (e.g. "no casualties").',
         'Return ONLY a JSON array matching the input ids, where each element has:',
         '- "id": string (exact input id)',
         '- "relevant": boolean',
         '- "category": one of ["Armed Conflict","Terrorism & Insurgency","Military Operations","Geopolitical Tension","Diplomacy","Civil Unrest","Humanitarian Crisis","Disaster"] or null if irrelevant. Use "Terrorism & Insurgency" for non-state militant/extremist/bandit attacks, car bombs, suicide bombings, hostage-takings, and village/mine raids; "Military Operations" for naval/air interdictions, vessel seizures, friendly fire, and force posture; "Geopolitical Tension" for espionage/sabotage accusations, deterrence warnings, sanctions, and ambassador summons; "Diplomacy" for peace talks, treaties, and cooperation summits.',
         '- "severity": continuous number from 1.0 to 10.0 (1 decimal place), or null if irrelevant. Anchors: 1.0-3.5 diplomatic/sanctions/localized protests; 4.0-6.5 active strikes/clashes/moderate disaster/refugee emergency; 7.0-8.5 lethal strikes with casualties/major offensive/declared emergency; 9.0-10.0 mass-casualty war/declared famine/catastrophic M7.5+ disaster',
-        '- "locationName": string or null (specific city/region/country where the event occurs, NOT where a politician is speaking)',
-        '- "countryCode": 2-letter ISO alpha-2 code (e.g. "UA","PS","SD","IR") or null',
+        '- "locationName": string or null (specific city/town/province/strait where the event physically occurs, NOT where a diplomat is speaking)',
+        '- "countryCode": 2-letter ISO alpha-2 code (e.g. "UA","PS","SD","IR","PK","NG") or null for international waters',
+        '- "incidentKey": short normalized lowercase slug "<ISO2-or-SEA>-<theater>-<topic>" grouping reports of the same incident (e.g. "pk-balochistan-mine-bombing", "xh-hormuz-jet-downed") or null',
+        '- "highlights": array of up to 3 concise factual chips (e.g. ["9 killed", "Car bomb", "Reko Diq mine"])',
         '- "actors": array of up to 3 key actors/countries/groups involved',
         '- "summary": concise 1-sentence factual summary (max 160 chars)',
         '- "evidenceQuote": short verbatim phrase from title/snippet justifying the classification (or empty string)',
@@ -79,6 +82,12 @@ function validateEntry(entry) {
         ? entry.countryCode.trim().toUpperCase() : null;
     const locationName = typeof entry.locationName === 'string' && entry.locationName.trim()
         ? entry.locationName.trim().slice(0, 80) : null;
+    const incidentKey = typeof entry.incidentKey === 'string' && entry.incidentKey.trim()
+        ? entry.incidentKey.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64)
+        : null;
+    const highlights = Array.isArray(entry.highlights)
+        ? entry.highlights.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 50)).slice(0, 3)
+        : [];
     const actors = Array.isArray(entry.actors)
         ? entry.actors.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 50)).slice(0, 4)
         : [];
@@ -88,18 +97,28 @@ function validateEntry(entry) {
         ? entry.reason.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 40)
         : (relevant ? 'llm-event' : 'llm-filtered');
 
-    const country = countryCode ? lookupCountry(countryCode) : null;
+    // Resolve coordinates via offline GeoNames 34k-city + maritime engine first, then country centroid
+    const placeHit = locationName ? resolvePlace(locationName, countryCode) : null;
+    const country = countryCode ? lookupCountry(countryCode) : (placeHit?.countryCode ? lookupCountry(placeHit.countryCode) : null);
+    const resolvedLat = placeHit ? placeHit.lat : (country ? country.lat : null);
+    const resolvedLng = placeHit ? placeHit.lng : (country ? country.lng : null);
+    const resolvedCode = placeHit?.isMaritime ? placeHit.countryCode : (country ? country.code : (placeHit?.countryCode || null));
+    const resolvedCountryName = placeHit?.isMaritime ? placeHit.name : (country ? country.name : (placeHit?.countryName || null));
+    const resolvedPrecision = placeHit ? placeHit.precision : (country ? 'country-approximate' : 'unknown');
 
     return {
         id: entry.id,
         relevant,
         category: relevant ? category : null,
         score: relevant ? score : null,
-        locationName,
-        countryCode: country ? country.code : null,
-        countryName: country ? country.name : null,
-        lat: country ? country.lat : null,
-        lng: country ? country.lng : null,
+        locationName: placeHit?.name || locationName,
+        countryCode: resolvedCode,
+        countryName: resolvedCountryName,
+        lat: resolvedLat,
+        lng: resolvedLng,
+        precision: resolvedPrecision,
+        incidentKey,
+        highlights,
         actors,
         summary,
         evidenceQuote,
@@ -110,7 +129,7 @@ function validateEntry(entry) {
 async function callGeminiBatch(batch, config, fetchImpl = fetch) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 25000);
+    const timer = setTimeout(() => ctrl.abort(), 35000);
     try {
         const res = await fetchImpl(url, {
             method: 'POST',
@@ -124,9 +143,15 @@ async function callGeminiBatch(batch, config, fetchImpl = fetch) {
                 },
             }),
         });
-        if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
+        if (!res.ok) {
+            const err = new Error(`Gemini HTTP ${res.status}`);
+            err.httpStatus = res.status;
+            throw err;
+        }
         const payload = await res.json();
-        const text = payload?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const parts = payload?.candidates?.[0]?.content?.parts || [];
+        const answerPart = [...parts].reverse().find(p => typeof p?.text === 'string' && !p.thought) || parts[0];
+        const text = answerPart?.text || '';
         const parsed = JSON.parse(text);
         if (!Array.isArray(parsed)) throw new Error('Gemini output was not a JSON array');
         return parsed.map(validateEntry).filter(Boolean);
@@ -152,10 +177,16 @@ async function triageRawItems(rawItems, { db, normalizeArticle, fetchImpl = fetc
     const itemById = new Map();
     let cached = 0;
 
+    const nowMs = Date.parse(timestamp);
+    const maxAgeMs = 48 * 3600 * 1000;
+    const obviousNoiseUrl = /\/(sport|sports|football|soccer|entertainment|culture|lifestyle|arts|travel|food|film|music|autos)\//i;
+
     for (const raw of rawItems) {
         if (raw._authoritative || raw._isGdelt) continue;
         const normalized = normalizeArticle(raw, timestamp);
         if (!normalized.title || !/^(english|en)$/i.test(normalized.language)) continue;
+        if (obviousNoiseUrl.test(normalized.url || '')) continue;
+        if (normalized.publishedAt && Number.isFinite(nowMs) && (nowMs - Date.parse(normalized.publishedAt)) > maxAgeMs) continue;
         if (itemById.has(normalized.id)) continue;
         itemById.set(normalized.id, raw);
 
@@ -170,24 +201,36 @@ async function triageRawItems(rawItems, { db, normalizeArticle, fetchImpl = fetc
 
     let triaged = 0;
     let errors = 0;
+    let aborted = false;
 
+    const batches = [];
     for (let i = 0; i < toTriage.length; i += config.batchSize) {
-        if (budget.calls >= config.dailyBudget) break;
-        const batch = toTriage.slice(i, i + config.batchSize);
-        budget.calls++;
-        db.setState('llmTriageBudget', budget);
-        try {
-            const results = await callGeminiBatch(batch, config, fetchImpl);
-            for (const entry of results) {
-                db.setCachedTriage(entry.id, config.model, entry, timestamp);
-                const raw = itemById.get(entry.id);
-                if (raw) raw._triage = { ...entry, model: config.model };
-                triaged++;
+        batches.push(toTriage.slice(i, i + config.batchSize));
+    }
+
+    const concurrency = 3;
+    for (let b = 0; b < batches.length && !aborted; b += concurrency) {
+        const remainingBudget = config.dailyBudget - budget.calls;
+        if (remainingBudget <= 0) break;
+        const wave = batches.slice(b, b + Math.min(concurrency, remainingBudget));
+        await Promise.all(wave.map(async batch => {
+            if (aborted) return;
+            try {
+                const results = await callGeminiBatch(batch, config, fetchImpl);
+                budget.calls++;
+                db.setState('llmTriageBudget', budget);
+                for (const entry of results) {
+                    db.setCachedTriage(entry.id, config.model, entry, timestamp);
+                    const raw = itemById.get(entry.id);
+                    if (raw) raw._triage = { ...entry, model: config.model };
+                    triaged++;
+                }
+            } catch (err) {
+                errors++;
+                console.warn(`[llm-triage] Batch failed (falling back to rules): ${err.message}`);
+                if ([400, 401, 403, 404, 429].includes(err.httpStatus)) aborted = true;
             }
-        } catch (err) {
-            errors++;
-            console.warn(`[llm-triage] Batch failed (falling back to rules): ${err.message}`);
-        }
+        }));
     }
 
     return { enabled: true, model: config.model, cached, triaged, errors, callsToday: budget.calls, dailyBudget: config.dailyBudget };

@@ -20,9 +20,10 @@ function init(filename = process.env.DB_PATH || path.join(__dirname, 'monitor.db
         CREATE TABLE IF NOT EXISTS evidence_state(key TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS geocode_cache(query TEXT PRIMARY KEY, lat REAL, lng REAL, formatted_address TEXT, found INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')));
         CREATE TABLE IF NOT EXISTS llm_triage_cache(article_id TEXT NOT NULL, model TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(article_id, model));
+        CREATE TABLE IF NOT EXISTS article_embeddings(article_id TEXT NOT NULL, model TEXT NOT NULL, dim INTEGER NOT NULL, vector BLOB NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(article_id, model));
         CREATE INDEX IF NOT EXISTS evidence_run_time ON evidence_runs(recorded_at);
         CREATE INDEX IF NOT EXISTS evidence_snapshot_id ON evidence_snapshots(situation_id);
-        INSERT OR IGNORE INTO schema_migrations VALUES(5, datetime('now'));
+        INSERT OR IGNORE INTO schema_migrations VALUES(6, datetime('now'));
     `);
     return db;
 }
@@ -111,6 +112,56 @@ function setCachedTriage(articleId, model, data, now = new Date().toISOString())
         .run(articleId, model, JSON.stringify(data), now);
 }
 
+function getCachedEmbedding(articleId, model) {
+    const r = db.prepare('SELECT vector FROM article_embeddings WHERE article_id=? AND model=?').get(articleId, model);
+    return r ? r.vector : null;
+}
+
+function setCachedEmbedding(articleId, model, dim, vectorBlob, now = new Date().toISOString()) {
+    db.prepare('INSERT INTO article_embeddings(article_id,model,dim,vector,created_at) VALUES(?,?,?,?,?) ON CONFLICT(article_id,model) DO UPDATE SET dim=excluded.dim,vector=excluded.vector,created_at=excluded.created_at')
+        .run(articleId, model, dim, vectorBlob, now);
+}
+
+/**
+ * Computes empirical 6-hour baseline arrival rate (lambda_c) per country over the trailing 30 days,
+ * smoothed with a shrinkage prior so cold-start databases never divide by zero or false-alarm.
+ */
+function getCountryBaselines(now = new Date().toISOString(), days = 30) {
+    const runRows = db.prepare(`SELECT recorded_at FROM evidence_runs WHERE julianday(recorded_at)>=julianday(?,?)`).all(now, `-${days} days`);
+    const activeRunBuckets = new Set();
+    for (const r of runRows) {
+        const ms = Date.parse(r.recorded_at);
+        if (Number.isFinite(ms)) activeRunBuckets.add(Math.floor(ms / 21600000));
+    }
+    const rows = db.prepare(`SELECT data, first_seen FROM evidence_articles WHERE julianday(last_seen)>=julianday(?,?)`).all(now, `-${days} days`);
+    if (!rows.length) return {};
+    const bucketOriginsByCountry = {};
+
+    for (const r of rows) {
+        const a = JSON.parse(r.data);
+        if (a.geoOnly || a.classification?.relevance !== 'relevant') continue;
+        const cc = a.location?.country;
+        if (!cc || cc === 'OC') continue;
+        const seenMs = Date.parse(a.publishedAt || r.first_seen);
+        const bucket = Number.isFinite(seenMs) ? Math.floor(seenMs / 21600000) : 0;
+        activeRunBuckets.add(bucket);
+        if (!bucketOriginsByCountry[cc]) bucketOriginsByCountry[cc] = new Set();
+        bucketOriginsByCountry[cc].add(`${bucket}:${a.origin || a.storyId || a.id}`);
+    }
+
+    // Measure actual observed 6h windows (not offline laptop-sleep wall-clock span!)
+    const observedBuckets6h = Math.max(2, activeRunBuckets.size);
+    const empiricalWeight = observedBuckets6h / (observedBuckets6h + 12);
+    const prior6h = 1.25;
+
+    const baselines = { _defaultPrior: Number(((1 - empiricalWeight) * prior6h).toFixed(3)) };
+    for (const [cc, pairSet] of Object.entries(bucketOriginsByCountry)) {
+        const empirical6h = pairSet.size / observedBuckets6h;
+        baselines[cc] = Number((empiricalWeight * empirical6h + (1 - empiricalWeight) * prior6h).toFixed(3));
+    }
+    return baselines;
+}
+
 function getStats() {
     return {
         runs: db.prepare('SELECT count(*) n FROM evidence_runs').get().n,
@@ -118,9 +169,10 @@ function getStats() {
         articles: db.prepare('SELECT count(*) n FROM evidence_articles').get().n,
         providerResponses: db.prepare('SELECT count(*) n FROM provider_responses').get().n,
         triaged: db.prepare('SELECT count(*) n FROM llm_triage_cache').get().n,
+        embedded: db.prepare('SELECT count(*) n FROM article_embeddings').get().n,
         geocoded: db.prepare('SELECT count(*) n FROM geocode_cache').get().n,
         escalations: db.prepare('SELECT count(*) n FROM evidence_alerts').get().n,
-        schemaVersion: 5,
+        schemaVersion: 6,
     };
 }
 
@@ -138,7 +190,7 @@ function cleanup(days = 30, now = new Date().toISOString()) {
 function close() { if (db) { db.close(); db = null; } }
 
 module.exports = {
-    init, close, getState, setState, storeCycle, getTrend, getRecentMomentum,
+    init, close, getState, setState, storeCycle, getTrend, getRecentMomentum, getCountryBaselines,
     getAlerts, getCachedGeocode, setCachedGeocode, getCachedTriage, setCachedTriage,
-    getStats, cleanup,
+    getCachedEmbedding, setCachedEmbedding, getStats, cleanup,
 };

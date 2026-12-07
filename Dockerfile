@@ -9,7 +9,8 @@ FROM node:22-alpine
 RUN apk add --no-cache ca-certificates && mkdir -p /data && chown -R node:node /data
 WORKDIR /app
 COPY --from=builder /app/node_modules ./node_modules
-COPY --chown=node:node package.json server.js pipeline.js discovery.js feeds.js crisis-feeds.js llm-triage.js geocoding.js countries-data.js db.js index.html ./
+COPY --chown=node:node package.json server.js pipeline.js discovery.js feeds.js crisis-feeds.js llm-triage.js embeddings.js geo-engine.js geocoding.js countries-data.js db.js index.html ./
+COPY --chown=node:node data ./data
 COPY --chown=node:node public ./public
 
 ENV NODE_ENV=production \

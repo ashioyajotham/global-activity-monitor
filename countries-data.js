@@ -495,14 +495,19 @@ function classifyOceanBasin(lat, lng) {
 }
 
 /**
- * Find the nearest country to a coordinate, capped at maxKm (default 800 km) so open-ocean
- * storms/quakes aren't falsely attributed to distant countries like Sri Lanka.
+ * Locate the sovereign country or ocean basin for a coordinate using Natural Earth
+ * polygon containment (`geo-engine.js`), falling back to bounded haversine only if polygons aren't present.
  */
 function findNearest(lat, lng, maxKm = 800) {
+    try {
+        const { locateCoordinate } = require('./geo-engine');
+        const hit = locateCoordinate(lat, lng);
+        if (hit) return hit;
+    } catch {}
+
     const R = 6371;
     let minDist = Infinity;
     let nearest = null;
-
     for (const c of _coordIndex) {
         const dLat = (c.lat - lat) * Math.PI / 180;
         const dLng = (c.lng - lng) * Math.PI / 180;
@@ -515,7 +520,6 @@ function findNearest(lat, lng, maxKm = 800) {
             nearest = c;
         }
     }
-
     if (minDist > maxKm) {
         const basin = classifyOceanBasin(lat, lng);
         return { name: basin, code: 'OC', lat, lng, isOcean: true };

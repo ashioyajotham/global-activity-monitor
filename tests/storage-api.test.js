@@ -46,6 +46,7 @@ test('API uses public allowlist, CORS allowlist, common envelope, and single-fli
         fetchNewsImpl: async () => ({ items, health: { success: failed ? 0 : 1, failed: failed ? 1 : 0 } }),
         fetchCrisisImpl: async () => ({ events: [], sources: [] }),
         triageImpl: async () => ({ enabled: false, model: 'test' }),
+        embedImpl: async () => ({ enabled: false, model: 'test' }),
         fetchGdeltImpl: async () => {
             calls++;
             await new Promise(r => setTimeout(r, 10));
