@@ -6,7 +6,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 FROM node:22-alpine
-RUN apk add --no-cache ca-certificates && mkdir -p /data && chown -R node:node /data
+RUN apk add --no-cache ca-certificates su-exec && mkdir -p /data && chown -R node:node /data
 WORKDIR /app
 COPY --from=builder /app/node_modules ./node_modules
 COPY --chown=node:node package.json server.js pipeline.js discovery.js feeds.js crisis-feeds.js llm-triage.js embeddings.js geo-engine.js geocoding.js countries-data.js db.js index.html ./
@@ -19,9 +19,8 @@ ENV NODE_ENV=production \
     DB_PATH=/data/monitor.db \
     CORS_ORIGINS=https://ashioyajotham.github.io
 
-USER node
 EXPOSE 4000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD wget -qO- http://127.0.0.1:4000/api/health >/dev/null || exit 1
 
-CMD ["node", "server.js"]
+CMD ["sh", "-c", "chown -R node:node /data && exec su-exec node node server.js"]
