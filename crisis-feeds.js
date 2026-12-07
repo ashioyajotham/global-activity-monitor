@@ -262,26 +262,41 @@ function parseEonet(payload, nowMs = Date.now()) {
         const cats = (ev.categories || []).map(c => c.id);
         if (!cats.some(id => majorCategories.has(id))) continue;
         const geom = Array.isArray(ev.geometry) ? ev.geometry.at(-1) : null;
-        if (!geom || geom.type !== 'Point' || !Array.isArray(geom.coordinates)) continue;
-        const [lng, lat] = geom.coordinates;
+        if (!geom || !Array.isArray(geom.coordinates)) continue;
+        let lng = NaN, lat = NaN;
+        if (geom.type === 'Point') {
+            [lng, lat] = geom.coordinates;
+        } else if (geom.type === 'Polygon' && Array.isArray(geom.coordinates[0]) && geom.coordinates[0].length) {
+            const ring = geom.coordinates[0];
+            lng = ring.reduce((sum, pt) => sum + Number(pt[0] || 0), 0) / ring.length;
+            lat = ring.reduce((sum, pt) => sum + Number(pt[1] || 0), 0) / ring.length;
+        }
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
         const parsedTime = geom.date ? Date.parse(geom.date) : NaN;
-        if (Number.isFinite(parsedTime) && nowMs - parsedTime > maxAgeMs) continue;
+        if (!Number.isFinite(parsedTime) || nowMs - parsedTime > maxAgeMs) continue;
 
         const catTitle = ev.categories?.[0]?.title || 'Natural Event';
-        const country = extractCountries(ev.title || '')[0] || findNearest(lat, lng);
+        const country = extractCountries(ev.title || '')[0] || findNearest(lat, lng, 800);
         const isSevere = /volcano|storm|flood|cyclone|hurricane|typhoon/i.test(catTitle);
-        const score = isSevere ? 5.5 : 4.0;
+        const magVal = Number(geom.magnitudeValue);
+        const magUnit = String(geom.magnitudeUnit || '').trim();
+        let score = isSevere ? 5.5 : 4.2;
+        if (Number.isFinite(magVal) && /kts?|knots?/i.test(magUnit)) {
+            score = magVal >= 115 ? 8.2 : magVal >= 90 ? 7.2 : magVal >= 64 ? 6.2 : 5.5;
+        }
+        const eventTitle = String(ev.title || `Active ${catTitle}`).trim();
+        const magLabel = Number.isFinite(magVal) && magUnit ? `${magVal} ${magUnit}` : null;
+        const highlights = [catTitle, magLabel, 'NASA Satellite'].filter(Boolean);
         const sourceUrl = ev.sources?.[0]?.url || ev.link || `https://eonet.gsfc.nasa.gov/api/v3/events/${ev.id}`;
-        const snippet = `NASA EONET active ${catTitle.toLowerCase()} tracked via satellite/agency telemetry.`;
+        const snippet = `${eventTitle} — active ${catTitle.toLowerCase()}${magLabel ? ` (${magLabel})` : ''} tracked in ${country?.name || 'region'} via NASA EONET telemetry.`;
 
         items.push({
-            title: ev.title || `Active ${catTitle}`,
+            title: eventTitle,
             snippet,
             url: sourceUrl,
             source: 'NASA EONET',
             language: 'English',
-            pubDate: Number.isFinite(parsedTime) ? new Date(parsedTime).toISOString() : new Date(nowMs).toISOString(),
+            pubDate: new Date(parsedTime).toISOString(),
             lat,
             lng,
             _geocoded: true,
@@ -290,12 +305,13 @@ function parseEonet(payload, nowMs = Date.now()) {
             _structured: {
                 category: 'Disaster',
                 score,
-                locationName: country?.name || 'Unknown',
-                countryCode: country?.code || null,
-                countryName: country?.name || null,
+                locationName: country?.name || 'Open Sea',
+                countryCode: country?.code || 'OC',
+                countryName: country?.name || 'Open Sea',
                 precision: 'verified-sensor',
                 evidence: snippet,
-                actors: ['NASA EONET'],
+                highlights,
+                actors: country?.isOcean ? ['NASA EONET'] : [country?.name, 'NASA EONET'].filter(Boolean),
             },
         });
     }

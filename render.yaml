@@ -1,0 +1,24 @@
+# Render Blueprint for Global Activity Monitor live backend (Option B)
+services:
+  - type: web
+    name: global-activity-monitor-api
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: monitor-sqlite
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: "4000"
+      - key: DB_PATH
+        value: /data/monitor.db
+      - key: CORS_ORIGINS
+        value: https://ashioyajotham.github.io
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GOOGLE_MAPS_API_KEY
+        sync: false

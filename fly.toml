@@ -1,0 +1,36 @@
+# Fly.io configuration for Global Activity Monitor live backend (Option B)
+# Deploy: fly launch --copy-config && fly volumes create monitor_data --size 1 && fly deploy
+app = "global-activity-monitor"
+primary_region = "ams"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  HOST = "0.0.0.0"
+  PORT = "4000"
+  DB_PATH = "/data/monitor.db"
+  CORS_ORIGINS = "https://ashioyajotham.github.io"
+
+[mounts]
+  source = "monitor_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 4000
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "25s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/api/health"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

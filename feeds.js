@@ -54,10 +54,10 @@ async function fetchAllNews() {
         try {
             const parsed = await parser.parseURL(feed.url);
             const items = (parsed.items || []).map(item => {
-                const title = cleanTitle(item.title || '');
+                const title = cleanText(item.title || '', 260);
                 const categories = (Array.isArray(item.categories) ? item.categories : [])
                     .map(c => typeof c === 'string' ? c : (c && typeof c._ === 'string' ? c._ : ''))
-                    .map(c => cleanTitle(c))
+                    .map(c => cleanText(c, 80))
                     .filter(Boolean);
                 return {
                     title,
@@ -65,7 +65,7 @@ async function fetchAllNews() {
                     source: feed.name,
                     pubDate: require('./pipeline').validDate(item.isoDate || item.pubDate),
                     language: 'English',
-                    snippet: cleanTitle(item.contentSnippet || item.content || ''),
+                    snippet: cleanSnippet(item.contentSnippet || item.content || ''),
                     categories,
                 };
             });
@@ -106,8 +106,22 @@ async function fetchAllNews() {
 // HELPERS
 // ═══════════════════════════════════════════════════════
 
-function cleanTitle(text) {
-    return text.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().slice(0, 300);
+function cleanText(text, maxLen = 300) {
+    const cleaned = String(text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (cleaned.length <= maxLen) return cleaned;
+    const cut = cleaned.lastIndexOf(' ', maxLen);
+    return (cut > maxLen - 40 ? cleaned.slice(0, cut) : cleaned.slice(0, maxLen)).trim() + '…';
+}
+
+function cleanSnippet(text) {
+    const stripped = String(text || '')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/\bRead Full Article at\s+\S+/gi, '')
+        .replace(/\bContinue reading\b.*$/i, '')
+        .replace(/^[A-Z][a-z]+\s+[A-Z][a-z]+\s+on\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\/\d{1,2}\/\d{4}\s+-\s+\d{1,2}:\d{2}\s+/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return cleanText(stripped, 650);
 }
 
 function timeAgo(date) {

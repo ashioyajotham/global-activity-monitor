@@ -14,11 +14,13 @@ const { lookupCountry } = require('./countries-data');
 
 const ALLOWED_CATEGORIES = new Set([
     'Armed Conflict',
+    'Terrorism & Insurgency',
     'Military Operations',
+    'Geopolitical Tension',
+    'Diplomacy',
     'Civil Unrest',
     'Humanitarian Crisis',
     'Disaster',
-    'Diplomacy',
 ]);
 
 function getConfig() {
@@ -48,7 +50,7 @@ function buildPrompt(batch) {
         'Return ONLY a JSON array matching the input ids, where each element has:',
         '- "id": string (exact input id)',
         '- "relevant": boolean',
-        '- "category": one of ["Armed Conflict","Military Operations","Civil Unrest","Humanitarian Crisis","Disaster","Diplomacy"] or null if irrelevant',
+        '- "category": one of ["Armed Conflict","Terrorism & Insurgency","Military Operations","Geopolitical Tension","Diplomacy","Civil Unrest","Humanitarian Crisis","Disaster"] or null if irrelevant. Use "Terrorism & Insurgency" for non-state militant/extremist/bandit attacks, car bombs, suicide bombings, hostage-takings, and village/mine raids; "Military Operations" for naval/air interdictions, vessel seizures, friendly fire, and force posture; "Geopolitical Tension" for espionage/sabotage accusations, deterrence warnings, sanctions, and ambassador summons; "Diplomacy" for peace talks, treaties, and cooperation summits.',
         '- "severity": continuous number from 1.0 to 10.0 (1 decimal place), or null if irrelevant. Anchors: 1.0-3.5 diplomatic/sanctions/localized protests; 4.0-6.5 active strikes/clashes/moderate disaster/refugee emergency; 7.0-8.5 lethal strikes with casualties/major offensive/declared emergency; 9.0-10.0 mass-casualty war/declared famine/catastrophic M7.5+ disaster',
         '- "locationName": string or null (specific city/region/country where the event occurs, NOT where a politician is speaking)',
         '- "countryCode": 2-letter ISO alpha-2 code (e.g. "UA","PS","SD","IR") or null',
@@ -63,12 +65,16 @@ function buildPrompt(batch) {
 }
 
 function validateEntry(entry) {
-    if (!entry || typeof entry.id !== 'string') return null;
+    if (!entry || typeof entry.id !== 'string' || typeof entry.relevant !== 'boolean') return null;
     const relevant = entry.relevant === true;
     const category = relevant && ALLOWED_CATEGORIES.has(entry.category) ? entry.category : null;
     const rawScore = Number(entry.severity);
     const score = relevant && category && Number.isFinite(rawScore) && rawScore >= 1 && rawScore <= 10
         ? Number(rawScore.toFixed(1)) : null;
+    // Fail open: if Gemini said relevant=true with an invalid category/score, reject the entry (null)
+    // so deterministic rules classify it instead of caching a false 'irrelevant'.
+    if (relevant && (!category || score === null)) return null;
+
     const countryCode = typeof entry.countryCode === 'string' && /^[A-Z]{2}$/i.test(entry.countryCode.trim())
         ? entry.countryCode.trim().toUpperCase() : null;
     const locationName = typeof entry.locationName === 'string' && entry.locationName.trim()
@@ -82,15 +88,13 @@ function validateEntry(entry) {
         ? entry.reason.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 40)
         : (relevant ? 'llm-event' : 'llm-filtered');
 
-    // Guardrail: a relevant classification must have a valid category and score
-    const finalRelevant = relevant && !!category && score !== null;
     const country = countryCode ? lookupCountry(countryCode) : null;
 
     return {
         id: entry.id,
-        relevant: finalRelevant,
-        category: finalRelevant ? category : null,
-        score: finalRelevant ? score : null,
+        relevant,
+        category: relevant ? category : null,
+        score: relevant ? score : null,
         locationName,
         countryCode: country ? country.code : null,
         countryName: country ? country.name : null,

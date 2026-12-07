@@ -73,17 +73,26 @@ function parseGeoResponse(geojson, themeGroup) {
         });
 }
 
+function stripPublisherSuffix(title) {
+    return String(title || '').replace(/\s+(?:[-|–—])\s+[A-Z][A-Za-z0-9\s.&'-]{2,45}$/, '').trim();
+}
+
 function parseDocResponse(data, themeGroup) {
     if (!data?.articles) return [];
     return data.articles.map(art => {
-        const countries = extractCountries(art.title || '');
-        const primary = countries[0] || null;
+        const seenAt = parseSeenDate(art.seendate);
         return {
-            title: art.title || '', url: art.url || '', source: art.domain || 'unknown',
-            sourceCountry: art.sourcecountry || '', language: art.language || '',
-            lat: primary?.lat ?? null, lng: primary?.lng ?? null,
-            countryName: primary?.name || null, allCountries: countries.map(c => c.name),
-            tone: 0, observedAt: parseSeenDate(art.seendate), _isGdelt: false, _isDoc: true,
+            title: stripPublisherSuffix(art.title || ''),
+            url: art.url || '',
+            source: art.domain || 'unknown',
+            sourceCountry: art.sourcecountry || '',
+            language: art.language || 'English',
+            tone: 0,
+            pubDate: seenAt,
+            observedAt: seenAt,
+            _dateSource: 'gdelt-seen',
+            _isGdelt: false,
+            _isDoc: true,
             _themeId: themeGroup.id,
         };
     });

@@ -1,11 +1,12 @@
 {
   "name": "global-activity-monitor",
-  "version": "5.2.0",
-  "description": "Hybrid geopolitical & crisis monitor combining authoritative feeds, RSS/GDELT, and optional Gemini structured triage",
+  "version": "5.3.0",
+  "description": "OSINT geopolitical & crisis monitor combining authoritative feeds, multi-outlet news, optional Gemini triage, and Dual-Mode GitHub Pages deployment",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
+    "build:static": "node scripts/build-static.js",
     "cleanup": "node -e \"require('./db').init(); require('./db').cleanup(30); require('./db').close();\"",
     "test": "node --test tests/*.test.js",
     "replay": "node scripts/replay.js"

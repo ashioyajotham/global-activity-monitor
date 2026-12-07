@@ -10,6 +10,8 @@ monitor.db-shm
 .venv/
 __pycache__/
 artifacts/
+dist/
+.cache/
 *.db
 *.db-wal
 *.db-shm

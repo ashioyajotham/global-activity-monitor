@@ -2,9 +2,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const db = require('../db');
-const { parseUsgs, parseGdacs, parseReliefWeb, fetchCrisisFeeds } = require('../crisis-feeds');
+const { parseUsgs, parseGdacs, parseEonet, parseReliefWeb, fetchCrisisFeeds } = require('../crisis-feeds');
 const { validateEntry, triageRawItems } = require('../llm-triage');
-const { runPipeline, normalizeArticle, computeSignal } = require('../pipeline');
+const { runPipeline, normalizeArticle, computeSignal, rankNews } = require('../pipeline');
 
 const now = '2026-11-27T12:00:00Z';
 const nowMs = Date.parse(now);
@@ -152,8 +152,8 @@ test('LLM triage caches decisions in SQLite, overrides false positives, enriches
         assert.equal(stats2.triaged, 0);
         assert.equal(apiCalls, 1);
 
-        // Invalid LLM entry fails validation safely
-        assert.equal(validateEntry({ id: 'x', relevant: true, category: 'Bogus', severity: 99 }).relevant, false);
+        // Invalid LLM entry fails open (returns null so deterministic rules classify instead of caching false irrelevant)
+        assert.equal(validateEntry({ id: 'x', relevant: true, category: 'Bogus', severity: 99 }), null);
     } finally {
         delete process.env.GEMINI_API_KEY;
         delete process.env.GEMINI_MODEL;
@@ -204,13 +204,88 @@ test('dynamic signal engine: continuous casualty scaling, smooth exponential dec
     const rising = computeSignal({ score: 6, sourceDiversity: 3, newestEvidenceAt: now, now, history: { minDiversity: 1, minScore: 6 } });
     assert.ok(rising.rawSignal > stagnant.rawSignal);
     assert.equal(rising.momentum, 'rising');
+});
 
-    // 4. Rolling 14-day empirical percentile
-    const baseline = Array.from({ length: 30 }, (_, i) => i * 0.3 + 1);
-    const high = computeSignal({ score: 8.5, sourceDiversity: 2, newestEvidenceAt: now, now, corroborated: true, baseline });
-    const cold = computeSignal({ score: 8.5, sourceDiversity: 2, newestEvidenceAt: now, now, corroborated: true, baseline: [1, 2, 3] });
-    assert.ok(high.percentile >= 90 && high.percentile <= 100);
-    assert.equal(cold.percentile, null);
+test('OSINT core accuracy: rejects shark/cyber/speech false positives, merges demonym massacres, and pins accurate theaters', () => {
+    // 1. Shark attacks, subway crime, cyberattacks, and hypothetical rhetoric are NEVER Armed Conflict
+    const falsePositives = runPipeline([
+        { title: 'Surfer dies in shark attack in eastern Australia', url: 'https://bbc.co.uk/shark', pubDate: now, language: 'English' },
+        { title: 'New Yorkers march to honour immigrant chef killed in subway attack', url: 'https://bbc.co.uk/subway', pubDate: now, language: 'English' },
+        { title: "South Korea's LG battery plants hit by cyberattack: What we know", snippet: 'Amid a wave of global attacks worldwide.', url: 'https://aljazeera.com/lg', pubDate: now, language: 'English' },
+        { title: 'Eisenkot would be open to attack on Iran, party says', url: 'https://theguardian.com/eisenkot', pubDate: now, language: 'English' },
+    ], { now });
+    assert.equal(falsePositives.situations.length, 0);
+
+    // 2. Interstate warnings & spy accusations map to Geopolitical Tension; bilateral cooperation maps to Diplomacy
+    const tensionAndDip = runPipeline([
+        { title: "Zelensky warns UK that Russia 'hates you'", snippet: 'Ukraine president says Russia will increase hybrid attacks on financial markets.', url: 'https://bbc.co.uk/uk', pubDate: now, language: 'English' },
+        { title: "Pakistan accuses India's spy agency of masterminding copper mine attack", snippet: 'India rejected claims of involvement in the attack as baseless.', url: 'https://bbc.co.uk/india', pubDate: now, language: 'English' },
+        { title: 'Ukraine: Volodymyr Zelenskyy in UK to strengthen cooperation', url: 'https://dw.com/ukcoop', pubDate: now, language: 'English' },
+    ], { now });
+    assert.equal(tensionAndDip.situations.find(s => s.topArticles[0].url.includes('bbc.co.uk/uk')).type, 'Geopolitical Tension');
+    assert.equal(tensionAndDip.situations.find(s => s.topArticles[0].url.includes('bbc.co.uk/india')).type, 'Geopolitical Tension');
+    assert.equal(tensionAndDip.situations.find(s => s.topArticles[0].url.includes('dw.com/ukcoop')).type, 'Diplomacy');
+
+    // 3. Demonym + continuous-score corroboration: DW ("Plateau State, Nigeria" bandits) + BBC ("Nigerian plateau") merge & CONFIRM as CRITICAL Terrorism & Insurgency
+    const nigeria = runPipeline([
+        { title: 'Nigeria: At least 80 killed in bandit attacks in Plateau State', snippet: 'Scores were killed in attacks attributed to bandits in Barkin Ladi.', url: 'https://dw.com/ng1', pubDate: now, language: 'English' },
+        { title: 'Dozens killed in gunmen attacks in Nigerian plateau, local group says', snippet: 'Violence spread across 11 villages.', url: 'https://bbc.co.uk/ng2', pubDate: now, language: 'English' },
+    ], { now });
+    assert.equal(nigeria.situations.length, 1);
+    assert.equal(nigeria.situations[0].evidenceState, 'confirmed');
+    assert.equal(nigeria.situations[0].status, 'critical');
+    assert.equal(nigeria.situations[0].region, 'Plateau State');
+    assert.equal(nigeria.situations[0].type, 'Terrorism & Insurgency');
+
+    // 4. Theater & 8-category taxonomy attribution: Gulf of Oman (Military Operations), Strait of Hormuz (Military Operations), Khan Younis (Armed Conflict), Balochistan (Terrorism & Insurgency)
+    const theaters = runPipeline([
+        { title: 'US military attacks LPG tanker in Gulf of Oman', url: 'https://aj.example/oman', pubDate: now, language: 'English' },
+        { title: "Fighter jet downed near Hormuz was 'friendly fire' incident, US military says", url: 'https://bbc.co.uk/hormuz', pubDate: now, language: 'English' },
+        { title: 'Israeli bombing kills Palestinian child who sought treatment in Jordan', snippet: 'The Israeli air strike wounded the child in Khan Younis in southern Gaza.', url: 'https://mee.example/gaza', pubDate: now, language: 'English' },
+        { title: "IDF kills Hamas military chief in Gaza strike despite 'ceasefire'", url: 'https://rt.example/gaza2', pubDate: now, language: 'English' },
+        { title: 'Car bomb used in militant attack on Pakistani mine, officials say', snippet: 'Saturday militant attack on a mine in Balochistan killed at least nine people.', url: 'https://bbc.co.uk/pk', pubDate: now, language: 'English' },
+    ], { now });
+
+    const byUrl = keyword => theaters.situations.find(s => s.topArticles.some(a => a.url.includes(keyword)));
+    assert.equal(byUrl('oman').region, 'Gulf of Oman');
+    assert.equal(byUrl('oman').type, 'Military Operations');
+    assert.equal(byUrl('hormuz').region, 'Strait of Hormuz');
+    assert.equal(byUrl('hormuz').type, 'Military Operations');
+    assert.equal(byUrl('mee.example').region, 'Khan Younis');
+    assert.equal(byUrl('mee.example').type, 'Armed Conflict');
+    assert.ok(byUrl('mee.example').parties.includes('Israel'));
+    assert.equal(byUrl('gaza2').type, 'Armed Conflict');
+    assert.ok(byUrl('gaza2').parties.includes('Hamas'));
+    assert.equal(byUrl('bbc.co.uk/pk').region, 'Balochistan');
+    assert.equal(byUrl('bbc.co.uk/pk').type, 'Terrorism & Insurgency');
+
+    // 5. Weapon designations ("F-16") do not inflate casualty count; >24h active EONET ocean cyclones stay confirmed in Indian Ocean
+    const f16 = runPipeline([{ title: 'F-16 airstrike kills one militant in Syria', url: 'https://a.example/f16', pubDate: now, language: 'English' }], { now }).articles[0];
+    const twoKilled = runPipeline([{ title: 'Airstrike kills two militants in Syria', url: 'https://a.example/two', pubDate: now, language: 'English' }], { now }).articles[0];
+    assert.ok(f16.classification.score < twoKilled.classification.score);
+
+    const fortyHoursAgo = new Date(nowMs - 40 * 3600000).toISOString();
+    const cyclone = parseEonet({
+        events: [{
+            id: 'EONET_1', title: 'Tropical Cyclone Bertrand',
+            categories: [{ id: 'severeStorms', title: 'Severe Storms' }],
+            geometry: [{ date: fortyHoursAgo, type: 'Point', coordinates: [83.3, -4.8], magnitudeValue: 75, magnitudeUnit: 'kts' }],
+        }],
+    }, nowMs);
+    const cycSit = runPipeline(cyclone, { now }).situations[0];
+    assert.equal(cycSit.evidenceState, 'confirmed');
+    assert.equal(cycSit.region, 'Indian Ocean');
+    assert.ok(cycSit.brief.includes('Tropical Cyclone Bertrand'));
+
+    // 6. News river drops 53-day-old backlog and non-OSINT chatter
+    const staleDate = new Date(nowMs - 50 * 24 * 3600000).toISOString();
+    const river = rankNews([
+        { title: 'Old conflict report kills 5 in Sudan', link: 'https://old.example/1', pubDate: staleDate, language: 'English' },
+        { title: 'New 23-hour-a-day Wall Street trading kicks off', link: 'https://biz.example/1', pubDate: now, language: 'English' },
+        { title: "Fighter jet downed near Hormuz was 'friendly fire' incident, US military says", link: 'https://bbc.co.uk/hormuz', pubDate: now, language: 'English' },
+    ], theaters.situations, now);
+    assert.equal(river.length, 1);
+    assert.ok(river[0].title.includes('Fighter jet downed'));
 });
 
 test('curateBrief strips embedded RSS title prefixes and avoids repeating the headline', () => {

@@ -75,8 +75,9 @@
         .tooltip.visible{opacity:1;transform:translateY(0)}
         .tooltip-status{display:inline-block;width:5px;height:5px;border-radius:50%;margin-right:6px;vertical-align:middle}
         .tooltip-score{margin-left:6px;font-family:var(--font-mono);font-size:9px;color:var(--text-muted)}
-        .panel-overlay{position:absolute;inset:0;background:rgba(0,0,0,.4);z-index:50;opacity:0;pointer-events:none;transition:opacity .3s}
-        .panel-overlay.active{opacity:1;pointer-events:all}
+        .panel-overlay{position:absolute;inset:0;background:rgba(0,0,0,.35);z-index:50;opacity:0;pointer-events:none;transition:opacity .25s}
+        .panel-overlay.active{opacity:0;pointer-events:none}
+        @media(max-width:900px){.panel-overlay.active{opacity:1;pointer-events:all}}
         .side-panel{position:absolute;top:0;right:0;width:380px;height:100%;z-index:60;background:rgba(14,14,14,.92);backdrop-filter:blur(24px);border-left:1px solid var(--border-subtle);transform:translateX(100%);transition:transform .35s cubic-bezier(.16,1,.3,1);display:flex;flex-direction:column;overflow:hidden}
         .side-panel.open{transform:translateX(0)}
         .panel-header{display:flex;align-items:center;justify-content:space-between;padding:18px 22px;border-bottom:1px solid var(--border-subtle);flex-shrink:0}
@@ -185,7 +186,8 @@
         select,button{color:var(--text-primary);background:var(--bg-card);border:1px solid var(--border-muted);border-radius:4px;padding:5px}
         .monitor-controls a{color:var(--text-muted)}
         #healthSummary{color:var(--text-muted)}
-        .strip-item:focus,.activity-dot:focus{outline:2px solid var(--amber-active)}
+        .strip-item:focus-visible,.activity-dot:focus-visible{outline:2px solid var(--amber-active)}
+        .activity-dot:focus{outline:none}
         @media(max-width:900px){.activity-strip{display:flex;left:10px;bottom:10px;max-width:90%;max-height:140px}.header{padding:10px}.monitor-controls{padding:8px}.legend-attribution{display:none}}
         @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
     </style>
@@ -259,11 +261,34 @@
     const ISO_NAMES={4:'Afghanistan',8:'Albania',12:'Algeria',24:'Angola',32:'Argentina',36:'Australia',40:'Austria',50:'Bangladesh',56:'Belgium',204:'Benin',64:'Bhutan',68:'Bolivia',70:'Bosnia & Herz.',72:'Botswana',76:'Brazil',96:'Brunei',100:'Bulgaria',854:'Burkina Faso',108:'Burundi',116:'Cambodia',120:'Cameroon',124:'Canada',140:'C. African Rep.',148:'Chad',152:'Chile',156:'China',170:'Colombia',178:'Congo',180:'DR Congo',188:'Costa Rica',384:"Côte d'Ivoire",191:'Croatia',192:'Cuba',196:'Cyprus',203:'Czechia',208:'Denmark',262:'Djibouti',214:'Dominican Rep.',218:'Ecuador',818:'Egypt',222:'El Salvador',226:'Eq. Guinea',232:'Eritrea',233:'Estonia',231:'Ethiopia',242:'Fiji',246:'Finland',250:'France',266:'Gabon',270:'Gambia',268:'Georgia',276:'Germany',288:'Ghana',300:'Greece',320:'Guatemala',324:'Guinea',624:'Guinea-Bissau',328:'Guyana',332:'Haiti',340:'Honduras',348:'Hungary',352:'Iceland',356:'India',360:'Indonesia',364:'Iran',368:'Iraq',372:'Ireland',376:'Israel',380:'Italy',388:'Jamaica',392:'Japan',400:'Jordan',398:'Kazakhstan',404:'Kenya',408:'North Korea',410:'South Korea',414:'Kuwait',417:'Kyrgyzstan',418:'Laos',428:'Latvia',422:'Lebanon',426:'Lesotho',430:'Liberia',434:'Libya',440:'Lithuania',442:'Luxembourg',450:'Madagascar',454:'Malawi',458:'Malaysia',466:'Mali',478:'Mauritania',484:'Mexico',496:'Mongolia',498:'Moldova',499:'Montenegro',504:'Morocco',508:'Mozambique',104:'Myanmar',516:'Namibia',524:'Nepal',528:'Netherlands',554:'New Zealand',558:'Nicaragua',562:'Niger',566:'Nigeria',578:'Norway',512:'Oman',586:'Pakistan',275:'Palestine',591:'Panama',598:'Papua New Guinea',600:'Paraguay',604:'Peru',608:'Philippines',616:'Poland',620:'Portugal',630:'Puerto Rico',634:'Qatar',642:'Romania',643:'Russia',646:'Rwanda',682:'Saudi Arabia',686:'Senegal',688:'Serbia',694:'Sierra Leone',702:'Singapore',703:'Slovakia',705:'Slovenia',706:'Somalia',710:'South Africa',728:'South Sudan',724:'Spain',144:'Sri Lanka',729:'Sudan',740:'Suriname',748:'Eswatini',752:'Sweden',756:'Switzerland',760:'Syria',158:'Taiwan',762:'Tajikistan',834:'Tanzania',764:'Thailand',626:'Timor-Leste',768:'Togo',780:'Trinidad & Tobago',788:'Tunisia',792:'Turkey',795:'Turkmenistan',800:'Uganda',804:'Ukraine',784:'UAE',826:'United Kingdom',840:'United States',858:'Uruguay',860:'Uzbekistan',548:'Vanuatu',862:'Venezuela',704:'Vietnam',887:'Yemen',894:'Zambia',716:'Zimbabwe'};
 
     // ═══════════════════════════════════════════════════
-    // GLOBALS
+    // DUAL-MODE TRANSPORT (Option B Live API + GitHub Pages Snapshot Fallback)
     // ═══════════════════════════════════════════════════
-    const API_BASE = window.location.origin;
-    const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const WS_URL = wsProto + '//' + location.host + '/ws';
+    const configuredApi = (new URLSearchParams(location.search).get('api') || window.MONITOR_API_URL || '').trim().replace(/\/+$/, '');
+    const isGitHubPages = /\.github\.io$/i.test(location.hostname);
+    const API_BASE = configuredApi || '.';
+    let useStaticSnapshot = isGitHubPages && !configuredApi;
+
+    function apiUrl(endpoint) {
+        if (useStaticSnapshot) {
+            if (endpoint.startsWith('/api/trends/')) return null;
+            const name = endpoint.replace(/^\/api\//, '').split('?')[0];
+            return `./data/${name}.json?t=${Math.floor(Date.now() / 60000)}`;
+        }
+        return `${API_BASE}${endpoint}`;
+    }
+
+    function buildWsUrl() {
+        if (useStaticSnapshot) return null;
+        if (configuredApi) {
+            try {
+                const u = new URL(configuredApi);
+                const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+                return `${proto}//${u.host}${u.pathname.replace(/\/+$/, '')}/ws`;
+            } catch { return null; }
+        }
+        const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        return `${wsProto}//${location.host}/ws`;
+    }
 
     let activities = [], newsItems = [], ws = null, wsConnected = false;
     let projection, pathGenerator, countryFeatures;
@@ -271,30 +296,53 @@
     const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     function safeLink(value) { try { const u = new URL(value); return ['http:','https:'].includes(u.protocol) ? u.href : ''; } catch { return ''; } }
     function keyboardClick(el, action) { el.setAttribute('tabindex','0'); el.setAttribute('role','button'); el.addEventListener('keydown',e => { if(e.key === 'Enter' || e.key === ' ') { e.preventDefault(); action(); } }); }
-    function evidenceAge(value) { if (!value) return 'date unknown'; const minutes=Math.max(0,Math.floor((Date.now()-Date.parse(value))/60000)); return minutes<60 ? minutes+'m ago' : Math.floor(minutes/60)+'h ago'; }
+    function evidenceAge(value) { if (!value) return 'date unknown'; const minutes=Math.max(0,Math.floor((Date.now()-Date.parse(value))/60000)); if (minutes<60) return minutes+'m ago'; const hours=Math.floor(minutes/60); return hours<48 ? hours+'h ago' : Math.floor(hours/24)+'d ago'; }
+    function isAuthoritativeSit(a) { return a.confidence === 'authoritative' || Boolean(a.explanation?.reasons?.includes('authoritative-agency-feed')); }
+    function normalizeLiveState(acts) {
+        const expired = !useStaticSnapshot && (!latestEnvelope?.lastFetch || Date.now() - Date.parse(latestEnvelope.lastFetch) > 20 * 60000 || latestEnvelope.health?.stale);
+        return (acts || []).map(a => {
+            const evidenceExpired = !isAuthoritativeSit(a) && (!a.newestEvidenceAt || Date.now() - Date.parse(a.newestEvidenceAt) > 86400000);
+            return (expired || evidenceExpired) ? { ...a, evidenceState: 'developing', status: 'developing' } : a;
+        });
+    }
+    function formatHealthSummary(d) {
+        if (!d?.lastFetch) return 'Awaiting first scan';
+        const p = d.health?.providers;
+        const prefix = (useStaticSnapshot ? 'Snapshot ' : 'Scan ') + evidenceAge(d.lastFetch);
+        if (p) {
+            const parts = [];
+            if (p.rss?.total) parts.push(`RSS ${p.rss.ok}/${p.rss.total}`);
+            if (p.crisis?.total) parts.push(`Crisis ${p.crisis.ok}/${p.crisis.total}`);
+            if (p.gdelt?.total) parts.push(`GDELT ${p.gdelt.ok}/${p.gdelt.total}`);
+            if (parts.length) return `${prefix} · ${parts.join(' · ')}`;
+        }
+        const sources = d.health?.sources || [], failures = sources.filter(s => s.status !== 'ok').length;
+        return `${prefix} · ${sources.length - failures}/${sources.length} sources ok`;
+    }
     function applyEnvelope(d) {
         latestEnvelope=d; activities=d.activities || [];
         const filter=document.getElementById('categoryFilter'), selected=filter.value;
         filter.replaceChildren(new Option('All categories','all'), ...[...new Set(activities.map(a=>a.type))].sort().map(type=>new Option(type,type)));
         filter.value=[...filter.options].some(o=>o.value===selected)?selected:'all';
-        renderActivities(activities); updateFreshness();
+        updateFreshness();
         if(selectedId) { const current=activities.find(a=>a.id===selectedId); if(current) openPanel(current); else { panelBody.textContent='This situation has no current evidence in the active window.'; } }
     }
     function updateFreshness() {
         if (!latestEnvelope) return;
-        const d=latestEnvelope, stale=!d.lastFetch || Date.now()-Date.parse(d.lastFetch)>20*60000 || d.health?.stale;
-        updateSource(!d.lastFetch?'STARTING':stale?'STALE':String(d.source || 'bootstrap').toUpperCase());
-        const sources=d.health?.sources || [], failures=sources.filter(s=>s.status!=='ok').length;
-        document.getElementById('healthSummary').textContent=(d.lastFetch?'Scan '+evidenceAge(d.lastFetch):'Awaiting first scan')+' · '+failures+'/'+sources.length+' source groups degraded';
+        const d=latestEnvelope, stale=!useStaticSnapshot && (!d.lastFetch || Date.now()-Date.parse(d.lastFetch)>20*60000 || d.health?.stale);
+        const modeLabel = useStaticSnapshot ? 'SNAPSHOT' : !d.lastFetch ? 'STARTING' : stale ? 'STALE' : ['ok','live'].includes(String(d.source || '').toLowerCase()) ? 'LIVE' : String(d.source || 'bootstrap').toUpperCase();
+        updateSource(modeLabel);
+        document.getElementById('healthSummary').textContent = formatHealthSummary(d);
         renderActivities(activities);
     }
     document.getElementById('evidenceFilter').addEventListener('change',()=>renderActivities(activities));
     document.getElementById('categoryFilter').addEventListener('change',()=>renderActivities(activities));
     setInterval(updateFreshness,60000);
 
-    const svg = d3.select('#mapSvg');
-    const mapGroup = svg.select('#mapGroup');
+    const svg = typeof d3 !== 'undefined' ? d3.select('#mapSvg') : null;
+    const mapGroup = svg ? svg.select('#mapGroup') : null;
     const dotsG = document.getElementById('dots');
+    document.getElementById('mapSvg').addEventListener('click', () => { if (selectedId) closePanel(); });
     const tooltip = document.getElementById('tooltip');
     const sidePanel = document.getElementById('sidePanel');
     const panelOverlay = document.getElementById('panelOverlay');
@@ -381,21 +429,26 @@
     // RENDER ACTIVITIES ON MAP
     // ═══════════════════════════════════════════════════
 
-    function renderActivities(acts) {
+    function renderActivities(allActs) {
         dotsG.innerHTML = '';
         activityStrip.innerHTML = '';
 
+        const normalizedAll = normalizeLiveState(allActs);
+        // Header counters always reflect full active watch-floor state (independent of dropdown filter)
+        document.getElementById('criticalCount').textContent = normalizedAll.filter(a => a.status === 'critical').length;
+        document.getElementById('elevatedCount').textContent = normalizedAll.filter(a => a.status === 'elevated').length;
+        document.getElementById('stableCount').textContent = normalizedAll.filter(a => a.status === 'stable').length;
+        document.getElementById('developingCount').textContent = normalizedAll.filter(a => a.status === 'developing').length;
+
         const evidence=document.getElementById('evidenceFilter').value, category=document.getElementById('categoryFilter').value;
-        const expired=!latestEnvelope?.lastFetch || Date.now()-Date.parse(latestEnvelope.lastFetch)>20*60000 || latestEnvelope.health?.stale;
-        acts=acts.map(a=>expired || !a.newestEvidenceAt || Date.now()-Date.parse(a.newestEvidenceAt)>86400000 ? {...a,evidenceState:'developing',status:'developing'} : a)
-            .filter(a=>(evidence==='all' || a.evidenceState===evidence) && (category==='all' || a.type===category));
+        const acts = normalizedAll.filter(a => (evidence === 'all' || a.evidenceState === evidence) && (category === 'all' || a.type === category));
         if (!acts.length) activityStrip.textContent='No '+(evidence==='all'?'current':evidence)+' situations for these filters.';
 
-        // Dots
-        acts.forEach((act, idx) => {
+        // Dots: paint lowest-ranked developing pins FIRST and highest-ranked/confirmed pins LAST so top crises sit on top in SVG z-order
+        [...acts].reverse().forEach((act, idx) => {
             if (!projection || !Number.isFinite(act.lat) || !Number.isFinite(act.lng)) return;
             const {x, y} = latLngToXY(act.lat, act.lng);
-            if (x < 0) return; // off-projection
+            if (x < 0) return;
             const sc = SC[act.status] || SC.stable;
             const isCrit = act.status === 'critical', isElev = act.status === 'elevated';
 
@@ -411,20 +464,21 @@
                 outer.setAttribute('r', isCrit ? '6' : '5');
                 outer.setAttribute('fill','none'); outer.setAttribute('stroke',sc.css);
                 outer.setAttribute('stroke-width','1'); outer.setAttribute('class','dot-outer');
-                outer.style.animationDelay = idx * 0.3 + 's';
+                outer.style.animationDelay = (idx % 10) * 0.25 + 's';
                 g.appendChild(outer);
             }
 
-            const dotSize = act.evidenceState !== 'confirmed' ? (isCrit ? '2.5' : isElev ? '2' : '1.5') : (isCrit ? '4' : isElev ? '3' : '2.5');
+            const dotSize = act.evidenceState !== 'confirmed' ? '2.5' : (isCrit ? '4.5' : isElev ? '3.5' : '3');
             const inner = document.createElementNS('http://www.w3.org/2000/svg','circle');
             inner.setAttribute('cx',x); inner.setAttribute('cy',y); inner.setAttribute('r',dotSize);
-            inner.setAttribute('fill',sc.css); inner.setAttribute('class','dot-inner');
-            inner.setAttribute('filter',sc.glow);
-            if (act.evidenceState !== 'confirmed') inner.style.opacity = '0.5';
+            inner.setAttribute('fill', act.evidenceState !== 'confirmed' ? '#94a3b8' : sc.css);
+            inner.setAttribute('class','dot-inner');
+            if (sc.glow) inner.setAttribute('filter',sc.glow);
+            if (act.evidenceState !== 'confirmed') inner.style.opacity = '0.75';
             g.appendChild(inner);
 
             const hit = document.createElementNS('http://www.w3.org/2000/svg','circle');
-            hit.setAttribute('cx',x); hit.setAttribute('cy',y); hit.setAttribute('r','12');
+            hit.setAttribute('cx',x); hit.setAttribute('cy',y); hit.setAttribute('r','10');
             hit.setAttribute('class','hit-area');
             g.appendChild(hit);
 
@@ -435,22 +489,17 @@
             dotsG.appendChild(g);
         });
 
-        // Strip
+        // Strip (sorted highest signal rank first)
         acts.forEach(act => {
             const sc = SC[act.status] || SC.stable;
             const el = document.createElement('div');
             el.className = 'strip-item' + (act.evidenceState !== 'confirmed' ? ' low-confidence' : '');
-            el.title = act.name;
+            el.title = `${act.name} — Severity ${act.score ?? '—'}/10 (Signal ${act.rankScore ?? '—'})`;
             el.innerHTML = '<span class="strip-dot '+sc.dot+'"></span><span class="strip-name">'+escapeHtml(act.name)+'</span><span class="strip-score">'+escapeHtml(act.score ?? '—')+'/10</span>';
             el.addEventListener('click', () => openPanel(act));
             keyboardClick(el,()=>openPanel(act));
             activityStrip.appendChild(el);
         });
-
-        document.getElementById('criticalCount').textContent = acts.filter(a => a.status==='critical').length;
-        document.getElementById('elevatedCount').textContent = acts.filter(a => a.status==='elevated').length;
-        document.getElementById('stableCount').textContent = acts.filter(a => a.status==='stable').length;
-        document.getElementById('developingCount').textContent = acts.filter(a => a.status==='developing').length;
     }
 
     // ═══════════════════════════════════════════════════
@@ -496,7 +545,7 @@
     function showActivityTooltip(event, act) {
         const sc = SC[act.status] || SC.stable;
         const conf = act.evidenceState !== 'confirmed' ? ' · developing' : '';
-        tooltip.innerHTML = '<span class="tooltip-status" style="background:'+sc.css+'"></span>'+escapeHtml(act.name)+' · '+escapeHtml(act.type)+conf+'<span class="tooltip-score">'+escapeHtml(act.score ?? 'unknown')+'/10</span>';
+        tooltip.innerHTML = '<span class="tooltip-status" style="background:'+sc.css+'"></span>'+escapeHtml(act.name)+conf+'<span class="tooltip-score">'+escapeHtml(act.score ?? '—')+'/10</span>';
         tooltip.classList.add('visible');
         moveTooltip(event);
     }
@@ -511,6 +560,8 @@
         if (p === 'verified-sensor') return 'Verified sensor telemetry';
         if (p === 'verified-agency') return 'Official agency coordinates';
         if (p === 'place-candidate') return 'Geocoded place mention';
+        if (p === 'subnational-theater') return 'Sub-national theater';
+        if (p === 'maritime-theater') return 'Maritime theater';
         if (p === 'country-approximate') return 'Country-level mention';
         return 'Location unverified';
     }
@@ -545,7 +596,7 @@
         statusBadge.appendChild(document.createTextNode(act.confidence === 'authoritative' ? 'VERIFIED AGENCY' : act.evidenceState.toUpperCase()));
         node('span', (act.score ?? '—') + ' / 10 severity', 'panel-score-badge', badges);
         const sb = act.signalBreakdown || null;
-        if (sb && Number.isFinite(sb.percentile)) node('span', 'P' + sb.percentile + ' (14d)', 'panel-score-badge', badges);
+        if (sb && Number.isFinite(sb.rawSignal)) node('span', 'Signal ' + sb.rawSignal.toFixed(1), 'panel-score-badge', badges);
         if (sb?.momentum === 'rising') node('span', '↑ RISING', 'dossier-chip signal', badges);
         else if (sb?.momentum === 'cooling') node('span', '↓ COOLING', 'panel-score-badge', badges);
 
@@ -596,13 +647,16 @@
         node('div', evidenceAge(act.newestEvidenceAt), 'dossier-v', timeBox);
         node('div', act.newestEvidenceAt ? new Date(act.newestEvidenceAt).toUTCString().slice(5, 22) + ' UTC' : 'Timestamp unavailable', 'dossier-v-sub', timeBox);
 
-        // 7-Day Severity Trend Sparkline (lazy-loaded from /api/trends/:id)
-        const trendBox = node('div', '', 'dossier-trend');
-        node('div', '7-Day Severity Trend', 'dossier-k', trendBox);
-        fetch(API_BASE + '/api/trends/' + encodeURIComponent(act.id) + '?days=7')
-            .then(r => r.ok ? r.json() : null)
-            .then(data => { if (selectedId === act.id) renderSparkline(trendBox, data?.trend); })
-            .catch(() => trendBox.remove());
+        // 7-Day Severity Trend Sparkline (lazy-loaded from /api/trends/:id when live API is active)
+        const trendEndpoint = apiUrl('/api/trends/' + encodeURIComponent(act.id) + '?days=7');
+        if (trendEndpoint) {
+            const trendBox = node('div', '', 'dossier-trend');
+            node('div', '7-Day Severity Trend', 'dossier-k', trendBox);
+            fetch(trendEndpoint)
+                .then(r => r.ok ? r.json() : null)
+                .then(data => { if (selectedId === act.id) renderSparkline(trendBox, data?.trend); })
+                .catch(() => trendBox.remove());
+        }
 
         // Curated Supporting Coverage
         node('div', 'Supporting Coverage', 'panel-section-label');
@@ -633,13 +687,35 @@
     function updateClock() { const n = new Date(); document.getElementById('clock').textContent = String(n.getUTCHours()).padStart(2,'0')+':'+String(n.getUTCMinutes()).padStart(2,'0')+':'+String(n.getUTCSeconds()).padStart(2,'0')+' UTC'; }
     setInterval(updateClock, 1000); updateClock();
 
-    async function fetchActivities() { try { const r=await fetch(API_BASE+'/api/activities');if(!r.ok)throw new Error(r.status);applyEnvelope(await r.json()); } catch(e){updateSource('OFFLINE');} }
-    async function fetchNews() { try { const r=await fetch(API_BASE+'/api/news');if(!r.ok)throw new Error(r.status);const d=await r.json();newsItems=d.news||[];renderNews(newsItems); }catch(e){console.error(e);} }
-    function updateSource(label) { const el = document.getElementById('dataSource'); document.getElementById('sourceLabel').textContent = label; el.classList.toggle('offline', label !== 'LIVE'); }
+    async function fetchWithSnapshotFallback(endpoint) {
+        try {
+            const url = apiUrl(endpoint);
+            const r = await fetch(url);
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return await r.json();
+        } catch (err) {
+            if (!useStaticSnapshot) {
+                // Automatic Dual-Mode fallback to static GitHub Pages ./data/*.json snapshot
+                const name = endpoint.replace(/^\/api\//, '').split('?')[0];
+                const snapRes = await fetch(`./data/${name}.json?t=${Math.floor(Date.now() / 60000)}`);
+                if (snapRes.ok) {
+                    useStaticSnapshot = true;
+                    return await snapRes.json();
+                }
+            }
+            throw err;
+        }
+    }
+
+    async function fetchActivities() { try { applyEnvelope(await fetchWithSnapshotFallback('/api/activities')); } catch(e){updateSource('OFFLINE');} }
+    async function fetchNews() { try { const d=await fetchWithSnapshotFallback('/api/news');newsItems=d.news||[];renderNews(newsItems); }catch(e){console.error(e);} }
+    function updateSource(label) { const el = document.getElementById('dataSource'); document.getElementById('sourceLabel').textContent = label; el.classList.toggle('offline', !['LIVE','SNAPSHOT'].includes(label)); }
 
     function connectWebSocket() {
+        const wsUrl = buildWsUrl();
+        if (!wsUrl) return;
         try {
-            ws = new WebSocket(WS_URL);
+            ws = new WebSocket(wsUrl);
             ws.onopen = () => { wsConnected = true; console.log('[ws] Connected'); };
             ws.onmessage = e => { try { const m = JSON.parse(e.data);
                 if (m.type==='init') { applyEnvelope(m); if (m.news?.length) { newsItems = m.news; renderNews(newsItems); } }
@@ -647,9 +723,9 @@
                 if (m.type==='news_update') {newsItems=m.items||[];renderNews(newsItems);}
                 if (m.type==='escalation') (m.escalations||[]).forEach(handleEscalation);
             } catch {} };
-            ws.onclose = () => { wsConnected = false; updateSource('RECONNECTING'); setTimeout(connectWebSocket, 5000); };
+            ws.onclose = () => { wsConnected = false; if (!useStaticSnapshot) { updateSource('RECONNECTING'); setTimeout(connectWebSocket, 8000); } };
             ws.onerror = () => ws.close();
-        } catch { setTimeout(connectWebSocket, 5000); }
+        } catch { if (!useStaticSnapshot) setTimeout(connectWebSocket, 8000); }
     }
 
     // ═══════════════════════════════════════════════════
@@ -685,27 +761,34 @@
 
     function renderEscalations() {
         if (!escalationHistory.length) { notifList.innerHTML='<div class="notif-empty">No escalations yet</div>'; return; }
-        notifList.innerHTML = escalationHistory.map(e => {
+        notifList.replaceChildren();
+        escalationHistory.forEach(e => {
             const t = new Date(e.time).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
-            return '<div class="notif-item"><div class="notif-item-header"><span class="notif-item-name">'+escapeHtml(e.name)+'</span><span class="notif-item-time">'+t+'</span></div><div class="notif-item-escalation"><span class="notif-status '+escapeHtml(e.from)+'">'+escapeHtml(e.from)+'</span><span class="notif-arrow">→</span><span class="notif-status '+escapeHtml(e.to)+'">'+escapeHtml(e.to)+'</span><span style="margin-left:auto;font-size:9px;color:var(--text-muted)">'+escapeHtml(e.score)+'</span></div></div>';
-        }).join('');
+            const row = document.createElement('div');
+            row.className = 'notif-item';
+            row.innerHTML = '<div class="notif-item-header"><span class="notif-item-name">'+escapeHtml(e.name)+'</span><span class="notif-item-time">'+t+'</span></div><div class="notif-item-escalation"><span class="notif-status '+escapeHtml(e.from)+'">'+escapeHtml(e.from)+'</span><span class="notif-arrow">→</span><span class="notif-status '+escapeHtml(e.to)+'">'+escapeHtml(e.to)+'</span><span style="margin-left:auto;font-size:9px;color:var(--text-muted)">'+escapeHtml(e.score)+'</span></div>';
+            row.addEventListener('click', () => {
+                const sit = activities.find(a => a.id === e.situationId);
+                if (sit) { notifDropdown.classList.remove('open'); openPanel(sit); }
+            });
+            notifList.appendChild(row);
+        });
     }
 
     // ═══════════════════════════════════════════════════
     // STARTUP — load map first, then data
     // ═══════════════════════════════════════════════════
 
-    drawMap().then(() => {
-        fetch('/api/escalations').then(r=>r.json()).then(d=>{escalationHistory=d.escalations||[];renderEscalations();}).catch(()=>{});
+    (typeof d3 !== 'undefined' && typeof topojson !== 'undefined' ? drawMap() : Promise.reject(new Error('Map libraries unavailable'))).then(() => {
+        fetchWithSnapshotFallback('/api/escalations').then(d=>{escalationHistory=d.escalations||[];renderEscalations();}).catch(()=>{});
         fetchActivities();
         fetchNews();
         connectWebSocket();
-        setInterval(fetchActivities, 10 * 60 * 1000);
+        setInterval(fetchActivities, 5 * 60 * 1000);
         setInterval(fetchNews, 5 * 60 * 1000);
     }).catch(err => {
         console.error('[map] Failed to load:', err);
         document.getElementById('mapLoading').textContent = 'Map failed to load. Check network.';
-        // Keep list, panels, and polling usable if the map is unavailable.
         setInterval(fetchActivities,60000);setInterval(fetchNews,300000);
         fetchActivities();
         fetchNews();
