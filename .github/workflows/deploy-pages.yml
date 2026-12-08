@@ -50,7 +50,8 @@ jobs:
           # to connect via live REST + WebSockets, with automatic fallback to built ./data/*.json snapshots.
           MONITOR_API_URL: ${{ vars.MONITOR_API_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash-lite' }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-4-carbon' }}
+          GEMINI_EMBEDDING_MODEL: ${{ vars.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-2' }}
           GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
           RELIEFWEB_APPNAME: ${{ vars.RELIEFWEB_APPNAME }}
         run: node scripts/build-static.js

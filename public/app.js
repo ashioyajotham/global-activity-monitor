@@ -1,0 +1,1178 @@
+'use strict';
+
+(function () {
+  // ── Dual-Mode Transport Configuration ──────────────────────────────────────
+  const CONFIGURED_API = (typeof window.MONITOR_API_URL === 'string' ? window.MONITOR_API_URL : '').replace(/\/+$/, '');
+  const IS_GITHUB_PAGES = location.hostname.endsWith('github.io') || location.protocol === 'file:';
+  const API_BASE = CONFIGURED_API || (IS_GITHUB_PAGES ? '' : location.origin);
+  let useStaticSnapshot = IS_GITHUB_PAGES && !CONFIGURED_API;
+  let ws = null;
+  let wsConnected = false;
+  let wsRetryMs = 3000;
+  let wsRetryTimer = null;
+
+  function apiUrl(endpoint) {
+    if (useStaticSnapshot) {
+      if (endpoint === '/api/activities') return './data/activities.json';
+      if (endpoint === '/api/news') return './data/news.json';
+      if (endpoint === '/api/escalations') return './data/escalations.json';
+      if (endpoint === '/api/health') return './data/health.json';
+      return null;
+    }
+    return API_BASE ? `${API_BASE}${endpoint}` : endpoint;
+  }
+
+  function wsUrl() {
+    if (!API_BASE) return null;
+    try {
+      const u = new URL(API_BASE);
+      u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+      u.pathname = '/ws';
+      return u.href;
+    } catch { return null; }
+  }
+
+  // ── Constants & Helpers ────────────────────────────────────────────────────
+  const CATEGORIES = [
+    'Armed Conflict',
+    'Terrorism & Insurgency',
+    'Military Operations',
+    'Geopolitical Tension',
+    'Diplomacy',
+    'Civil Unrest',
+    'Humanitarian Crisis',
+    'Disaster',
+  ];
+
+  const KINSHIP = {
+    'KIN:KINETIC': new Set(['Armed Conflict', 'Terrorism & Insurgency', 'Military Operations']),
+    'KIN:STATECRAFT': new Set(['Geopolitical Tension', 'Diplomacy', 'Civil Unrest']),
+    'KIN:CRISIS': new Set(['Humanitarian Crisis', 'Disaster']),
+  };
+
+  const THEATERS = [
+    { id: 'global', label: 'Global', center: null, k: 1 },
+    { id: 'mena', label: 'Middle East', center: [44, 28], k: 3.8 },
+    { id: 'europe', label: 'Europe', center: [22, 50], k: 3.4 },
+    { id: 'africa', label: 'Africa', center: [20, 6], k: 2.5 },
+    { id: 'apac', label: 'Asia-Pacific', center: [110, 18], k: 2.4 },
+    { id: 'americas', label: 'Americas', center: [-78, 12], k: 2.1 },
+  ];
+
+  const PRECISION_LABELS = {
+    'verified-sensor': 'Verified Sensor',
+    'verified-agency': 'Verified Agency',
+    'geonames-city': 'City Precision',
+    'subnational-theater': 'Subnational Theater',
+    'maritime-theater': 'Maritime Theater',
+    'place-candidate': 'Geocoded Place',
+    'country-approximate': 'Country Centroid',
+    unknown: 'Location Uncertain',
+  };
+
+  function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[ch]));
+  }
+
+  function safeUrl(value) {
+    try {
+      const u = new URL(value);
+      return (u.protocol === 'https:' || u.protocol === 'http:') ? u.href : '#';
+    } catch { return '#'; }
+  }
+
+  function sevColor(score) {
+    const n = Number(score) || 0;
+    if (n >= 7.5) return 'var(--crit)';
+    if (n >= 4.5) return 'var(--elev)';
+    return 'var(--mon)';
+  }
+
+  function statusBucket(act) {
+    if (act.evidenceState !== 'confirmed') return 'developing';
+    if ((act.score || 0) >= 7.5) return 'critical';
+    if ((act.score || 0) >= 4.5) return 'elevated';
+    return 'monitoring';
+  }
+
+  function relativeTime(iso) {
+    if (!iso) return '—';
+    const ms = Date.now() - Date.parse(iso);
+    if (!Number.isFinite(ms)) return '—';
+    if (ms < 60000) return 'now';
+    const mins = Math.floor(ms / 60000);
+    if (mins < 60) return `${mins}m`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 48) return `${hrs}h`;
+    return `${Math.floor(hrs / 24)}d`;
+  }
+
+  function haversineKm(lat1, lng1, lat2, lng2) {
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLng = (lng2 - lng1) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) ** 2 +
+      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLng / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function formatCoords(lat, lng) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return 'Unpinned';
+    const ns = lat >= 0 ? 'N' : 'S';
+    const ew = lng >= 0 ? 'E' : 'W';
+    return `${Math.abs(lat).toFixed(2)}°${ns}, ${Math.abs(lng).toFixed(2)}°${ew}`;
+  }
+
+  // ── Application State ──────────────────────────────────────────────────────
+  const state = {
+    activities: [],
+    news: [],
+    escalations: [],
+    envelope: null,
+    evidenceTab: 'ALL', // Default ALL per user preference
+    statusFilter: null,
+    category: 'ALL',
+    search: '',
+    selectedId: null,
+    rightTab: 'wire',
+    wireFilter: 'all',
+    mobileTab: 'situations',
+    theater: 'global',
+    spiderClusterKey: null,
+    trendCache: new Map(),
+  };
+
+  // ── DOM References ─────────────────────────────────────────────────────────
+  const el = {
+    workspace: document.getElementById('workspace'),
+    statusBeacon: document.getElementById('statusBeacon'),
+    topCounters: document.getElementById('topCounters'),
+    telemetryBtn: document.getElementById('telemetryBtn'),
+    modeDot: document.getElementById('modeDot'),
+    modeLabel: document.getElementById('modeLabel'),
+    telemetryPopover: document.getElementById('telemetryPopover'),
+    telVersion: document.getElementById('telVersion'),
+    telemetryBody: document.getElementById('telemetryBody'),
+    alertBtn: document.getElementById('alertBtn'),
+    alertCount: document.getElementById('alertCount'),
+    alertPopover: document.getElementById('alertPopover'),
+    alertList: document.getElementById('alertList'),
+    notifToggleBtn: document.getElementById('notifToggleBtn'),
+    utcClock: document.getElementById('utcClock'),
+    evidenceTabs: document.getElementById('evidenceTabs'),
+    searchInput: document.getElementById('searchInput'),
+    categorySelect: document.getElementById('categorySelect'),
+    situationList: document.getElementById('situationList'),
+    mapStage: document.getElementById('mapStage'),
+    theaterBar: document.getElementById('theaterBar'),
+    worldSvg: document.getElementById('worldSvg'),
+    mapTooltip: document.getElementById('mapTooltip'),
+    zoomInBtn: document.getElementById('zoomInBtn'),
+    zoomOutBtn: document.getElementById('zoomOutBtn'),
+    zoomResetBtn: document.getElementById('zoomResetBtn'),
+    intelRail: document.getElementById('intelRail'),
+    mobileWireToggle: document.getElementById('mobileWireToggle'),
+    closeTabletRail: document.getElementById('closeTabletRail'),
+    tabDossier: document.getElementById('tabDossier'),
+    tabWire: document.getElementById('tabWire'),
+    dossierIndicator: document.getElementById('dossierIndicator'),
+    wireCountBadge: document.getElementById('wireCountBadge'),
+    dossierView: document.getElementById('dossierView'),
+    wireView: document.getElementById('wireView'),
+    wireFilterAll: document.getElementById('wireFilterAll'),
+    wireFilterLinked: document.getElementById('wireFilterLinked'),
+    wireList: document.getElementById('wireList'),
+    mobileTabs: document.getElementById('mobileTabs'),
+    mSitCount: document.getElementById('mSitCount'),
+    mWireCount: document.getElementById('mWireCount'),
+  };
+
+  // ── D3 Map Engine (ResizeObserver fitExtent + Screen-Space Clustering) ────
+  let mapW = 800, mapH = 440;
+  let projection = d3.geoNaturalEarth1();
+  let pathGen = d3.geoPath(projection);
+  let zoomTransform = d3.zoomIdentity;
+  let worldFeatures = null;
+  let worldBorders = null;
+  let mapReady = false;
+
+  const svg = d3.select('#worldSvg');
+  const viewportG = d3.select('#mapViewport');
+  const pinsG = d3.select('#pinsLayer');
+
+  const zoomBehavior = d3.zoom()
+    .scaleExtent([1, 8])
+    .on('zoom', event => {
+      zoomTransform = event.transform;
+      viewportG.attr('transform', zoomTransform.toString());
+      if (event.sourceEvent && state.spiderClusterKey) {
+        state.spiderClusterKey = null;
+      }
+      renderPins();
+    });
+
+  svg.call(zoomBehavior);
+
+  svg.on('click', event => {
+    if (!event.target.closest('[data-pin],[data-cluster]') && state.spiderClusterKey) {
+      state.spiderClusterKey = null;
+      renderPins();
+    }
+  });
+
+  function resizeMap() {
+    const rect = el.mapStage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    mapW = Math.max(320, Math.round(rect.width));
+    mapH = Math.max(220, Math.round(rect.height));
+    svg.attr('viewBox', `0 0 ${mapW} ${mapH}`);
+    projection = d3.geoNaturalEarth1().fitExtent([[14, 44], [mapW - 14, mapH - 42]], { type: 'Sphere' });
+    pathGen = d3.geoPath(projection);
+    zoomBehavior.translateExtent([[0, 0], [mapW, mapH]]);
+    if (mapReady) {
+      drawBaseMap();
+      renderPins();
+    }
+  }
+
+  function drawBaseMap() {
+    d3.select('#spherePath').datum({ type: 'Sphere' }).attr('d', pathGen);
+    d3.select('#graticulePath').datum(d3.geoGraticule10()).attr('d', pathGen);
+    if (worldFeatures) {
+      d3.select('#countriesLayer')
+        .selectAll('path.country-path')
+        .data(worldFeatures)
+        .join('path')
+        .attr('class', 'country-path')
+        .attr('d', pathGen);
+    }
+    if (worldBorders) {
+      d3.select('#bordersPath').datum(worldBorders).attr('d', pathGen);
+    }
+  }
+
+  async function initMap() {
+    resizeMap();
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => resizeMap()).observe(el.mapStage);
+    } else {
+      window.addEventListener('resize', resizeMap);
+    }
+
+    let topo = null;
+    try {
+      topo = await d3.json('./assets/world-110m.json');
+    } catch {
+      try {
+        topo = await d3.json('https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json');
+      } catch (err) {
+        console.warn('[map] Failed to load world topology:', err);
+      }
+    }
+    if (topo && topo.objects && topo.objects.countries) {
+      const fc = topojson.feature(topo, topo.objects.countries);
+      worldFeatures = fc.features.filter(f => String(f.id) !== '010' && String(f.id) !== '10');
+      worldBorders = topojson.mesh(topo, topo.objects.countries, (a, b) => a !== b);
+      mapReady = true;
+      drawBaseMap();
+      renderPins();
+    }
+  }
+
+  function zoomToLonLat(lng, lat, k = 3.8) {
+    const pt = projection([lng, lat]);
+    if (!pt) return;
+    const clampedK = Math.max(1, Math.min(8, k));
+    const tx = mapW / 2 - pt[0] * clampedK;
+    const ty = mapH / 2 - pt[1] * clampedK;
+    const t = d3.zoomIdentity.translate(tx, ty).scale(clampedK);
+    svg.transition().duration(360).ease(d3.easeCubicOut).call(zoomBehavior.transform, t);
+  }
+
+  function resetZoom() {
+    state.theater = 'global';
+    state.spiderClusterKey = null;
+    renderTheaterBar();
+    svg.transition().duration(320).ease(d3.easeCubicOut).call(zoomBehavior.transform, d3.zoomIdentity);
+  }
+
+  // ── Filtering & Selection ──────────────────────────────────────────────────
+  function getFilteredActivities() {
+    return state.activities.filter(act => {
+      if (state.evidenceTab === 'CONFIRMED' && act.evidenceState !== 'confirmed') return false;
+      if (state.evidenceTab === 'DEVELOPING' && act.evidenceState === 'confirmed') return false;
+      if (state.statusFilter && statusBucket(act) !== state.statusFilter) return false;
+      if (state.category !== 'ALL') {
+        if (KINSHIP[state.category]) {
+          if (!KINSHIP[state.category].has(act.type)) return false;
+        } else if (act.type !== state.category) {
+          return false;
+        }
+      }
+      if (state.search) {
+        const q = state.search.toLowerCase();
+        const hay = `${act.region || ''} ${act.name || ''} ${act.type || ''} ${act.brief || act.description || ''} ${(act.parties || []).join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function selectSituation(id, { focusMap = false, openDrawer = true } = {}) {
+    const act = state.activities.find(a => a.id === id);
+    if (!act) return;
+    state.selectedId = act.id;
+    state.rightTab = 'dossier';
+    if (window.innerWidth <= 899) {
+      setMobileTab('dossier');
+    } else if (openDrawer && window.innerWidth <= 1279) {
+      el.intelRail.classList.add('drawer-open');
+    }
+    if (focusMap && Number.isFinite(act.lat) && Number.isFinite(act.lng)) {
+      state.theater = 'custom';
+      renderTheaterBar();
+      zoomToLonLat(act.lng, act.lat, Math.max(zoomTransform.k, 3.6));
+    }
+    renderSituationList();
+    renderPins();
+    renderRightRail();
+    loadTrendIfAvailable(act);
+  }
+
+  // ── Rendering: Zone 1 (Top Command Bar & Telemetry) ────────────────────────
+  function renderTopBar() {
+    const counts = { critical: 0, elevated: 0, monitoring: 0, developing: 0 };
+    for (const a of state.activities) counts[statusBucket(a)]++;
+
+    const defs = [
+      { key: 'critical', label: `${counts.critical} Critical`, color: 'var(--crit)' },
+      { key: 'elevated', label: `${counts.elevated} Elevated`, color: 'var(--elev)' },
+      { key: 'monitoring', label: `${counts.monitoring} Monitoring`, color: 'var(--mon)' },
+      { key: 'developing', label: `${counts.developing} Developing`, color: 'var(--text-3)' },
+    ];
+    el.topCounters.innerHTML = defs.map(d => `
+      <button type="button" class="counter-pill ${state.statusFilter === d.key ? 'active' : ''}" data-status="${d.key}">
+        <span class="counter-dot" style="background:${d.color}"></span>
+        <span>${d.label}</span>
+      </button>
+    `).join('');
+
+    // Mode pill & beacon
+    const env = state.envelope;
+    const src = useStaticSnapshot ? 'snapshot' : (env?.source || 'bootstrap');
+    let label = 'CONNECTING';
+    let dotClass = '';
+    if (useStaticSnapshot) {
+      label = `SNAPSHOT · ${relativeTime(env?.lastFetch)}`;
+      dotClass = 'snapshot';
+    } else if (src === 'live') {
+      label = wsConnected ? 'LIVE · WS' : 'LIVE · POLL';
+      dotClass = '';
+    } else if (src === 'stale' || src === 'partial') {
+      label = `${src.toUpperCase()} · ${relativeTime(env?.lastFetch)}`;
+      dotClass = src;
+    } else if (src === 'failed') {
+      label = 'DEGRADED';
+      dotClass = 'failed';
+    }
+    el.modeLabel.textContent = label;
+    el.modeDot.className = `mode-dot ${dotClass}`;
+    el.statusBeacon.className = `beacon ${dotClass}`;
+
+    // Telemetry popover details
+    el.telVersion.textContent = env?.pipelineVersion || 'evidence-v1';
+    const p = env?.health?.providers || {};
+    const triage = env?.health?.triage || {};
+    const rssStr = p.rss ? `${p.rss.ok}/${p.rss.total} OK` : '—';
+    const crisisStr = p.crisis ? `${p.crisis.ok}/${p.crisis.total} OK` : '—';
+    const gdeltStr = p.gdelt ? `${p.gdelt.ok}/${p.gdelt.total} OK` : '—';
+    const transportStr = useStaticSnapshot
+      ? './data/*.json (Pages Snapshot)'
+      : wsConnected ? `WebSocket (${API_BASE || location.origin})` : `REST Poll (${API_BASE || location.origin})`;
+    const classifierStr = env?.classifier || (triage.enabled ? `hybrid:${triage.model}` : 'rules');
+
+    el.telemetryBody.innerHTML = `
+      <dt>Transport</dt><dd>${escapeHtml(transportStr)}</dd>
+      <dt>Last Scan</dt><dd>${escapeHtml(relativeTime(env?.lastFetch))} ago</dd>
+      <dt>RSS Feeds</dt><dd>${escapeHtml(rssStr)}</dd>
+      <dt>Crisis Agencies</dt><dd>${escapeHtml(crisisStr)}</dd>
+      <dt>GDELT GKG</dt><dd>${escapeHtml(gdeltStr)}</dd>
+      <dt>Classifier</dt><dd>${escapeHtml(classifierStr)}</dd>
+      <dt>Situations</dt><dd>${state.activities.length} active</dd>
+    `;
+
+    // Escalation bell
+    el.alertCount.textContent = String(state.escalations.length);
+    if (!state.escalations.length) {
+      el.alertList.innerHTML = '<div class="empty-state">No confirmed severity escalations in the current window.</div>';
+    } else {
+      el.alertList.innerHTML = state.escalations.slice(0, 15).map(al => `
+        <button type="button" class="alert-item" data-alert-sit="${escapeHtml(al.situationId || '')}">
+          <div class="alert-item-top">
+            <span style="color:${sevColor(al.score)}">${escapeHtml(al.previousScore ?? '—')} → ${escapeHtml(al.score ?? '—')} / 10</span>
+            <span class="mono-muted">${escapeHtml(relativeTime(al.recordedAt || al.at))}</span>
+          </div>
+          <div class="alert-item-title">${escapeHtml(al.name || al.title || 'Escalation alert')}</div>
+        </button>
+      `).join('');
+    }
+  }
+
+  // ── Rendering: Zone 2 (Left Situation Feed) ────────────────────────────────
+  function renderLeftControls() {
+    const total = state.activities.length;
+    const conf = state.activities.filter(a => a.evidenceState === 'confirmed').length;
+    const dev = total - conf;
+    el.mSitCount.textContent = String(total);
+
+    const tabs = [
+      { id: 'ALL', label: `All (${total})` },
+      { id: 'CONFIRMED', label: `Conf (${conf})` },
+      { id: 'DEVELOPING', label: `Dev (${dev})` },
+    ];
+    el.evidenceTabs.innerHTML = tabs.map(t => `
+      <button type="button" role="tab" aria-selected="${state.evidenceTab === t.id}" class="seg-tab ${state.evidenceTab === t.id ? 'active' : ''}" data-evtab="${t.id}">
+        ${t.label}
+      </button>
+    `).join('');
+
+    // Rebuild category select with live counts while keeping selection
+    const byCat = {};
+    for (const a of state.activities) byCat[a.type] = (byCat[a.type] || 0) + 1;
+    const kinCount = k => state.activities.filter(a => KINSHIP[k].has(a.type)).length;
+    const prev = state.category;
+    el.categorySelect.innerHTML = `
+      <option value="ALL">All Categories (${total})</option>
+      <optgroup label="Kinship Groups">
+        <option value="KIN:KINETIC">Kinetic &amp; Security (${kinCount('KIN:KINETIC')})</option>
+        <option value="KIN:STATECRAFT">Statecraft &amp; Tension (${kinCount('KIN:STATECRAFT')})</option>
+        <option value="KIN:CRISIS">Crisis &amp; Disaster (${kinCount('KIN:CRISIS')})</option>
+      </optgroup>
+      <optgroup label="8 OSINT Categories">
+        ${CATEGORIES.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)} (${byCat[c] || 0})</option>`).join('')}
+      </optgroup>
+    `;
+    el.categorySelect.value = prev;
+  }
+
+  function renderSituationList() {
+    const list = getFilteredActivities();
+    if (!list.length) {
+      el.situationList.innerHTML = `
+        <div class="empty-state">
+          No situations match the active filters.<br/>
+          <button type="button" id="resetFiltersBtn" class="link-action" style="margin-top:8px">Reset filters</button>
+        </div>`;
+      return;
+    }
+
+    el.situationList.innerHTML = list.map(act => {
+      const selected = act.id === state.selectedId;
+      const color = sevColor(act.score);
+      const isDev = act.evidenceState !== 'confirmed';
+      const isSensor = act.confidence === 'authoritative';
+      const sig = act.signalBreakdown || {};
+      const verLabel = isSensor
+        ? '◆ VERIFIED AGENCY'
+        : isDev
+          ? `○ DEV · ${act.sourceDiversity || 1} src`
+          : `● CONF · ${act.sourceDiversity || 2} src`;
+      const momHtml = sig.isAnomalous
+        ? `<span class="mom-tag mom-anomalous">⚡ SURGE ${(sig.surgeRatio || 3).toFixed(1)}×</span>`
+        : sig.momentum === 'rising'
+          ? '<span class="mom-tag mom-rising">↑ RISING</span>'
+          : '';
+      const scoreText = act.score != null ? Number(act.score).toFixed(1) : '—';
+      const briefText = act.brief || act.description || act.headline || '';
+
+      return `
+        <button type="button" role="listitem" class="sit-card ${selected ? 'selected' : ''} ${isDev ? 'developing' : ''}" data-sit="${escapeHtml(act.id)}" style="border-left-color:${selected || !isDev ? color : 'var(--border-strong)'}">
+          <div class="sit-top">
+            <div class="sit-title-wrap">
+              <span class="sev-pill" style="color:${color}">${scoreText}</span>
+              <span class="sit-region">${escapeHtml(act.region || act.name || 'Unknown')}</span>
+            </div>
+            <span class="sit-age">${escapeHtml(relativeTime(act.newestEvidenceAt || act.lastChecked))}</span>
+          </div>
+          <div class="sit-meta">${escapeHtml(act.type || 'Unclassified')}</div>
+          <p class="sit-brief">${escapeHtml(briefText)}</p>
+          <div class="sit-foot">
+            <span>${verLabel}</span>
+            ${momHtml}
+          </div>
+        </button>
+      `;
+    }).join('');
+  }
+
+  // ── Rendering: Zone 3 (Theater Bar + Screen-Space Pins & Spiderfy) ────────
+  function renderTheaterBar() {
+    el.theaterBar.innerHTML = THEATERS.map(t => `
+      <button type="button" class="theater-btn ${state.theater === t.id ? 'active' : ''}" data-theater="${t.id}">
+        ${t.label}
+      </button>
+    `).join('');
+  }
+
+  function renderPins() {
+    if (!mapReady) return;
+    const pinned = getFilteredActivities().filter(a => Number.isFinite(a.lat) && Number.isFinite(a.lng));
+    const sorted = [...pinned].sort((a, b) => (b.rankScore || 0) - (a.rankScore || 0));
+
+    // Greedy 18px screen-space clustering
+    const clusters = [];
+    for (const act of sorted) {
+      const base = projection([act.lng, act.lat]);
+      if (!base) continue;
+      const [sx, sy] = zoomTransform.apply(base);
+      const hit = clusters.find(c => Math.hypot(c.sx - sx, c.sy - sy) <= 18);
+      if (hit) hit.items.push({ act, sx, sy });
+      else clusters.push({ key: act.id, sx, sy, items: [{ act, sx, sy }] });
+    }
+
+    let html = '';
+    for (const c of clusters) {
+      if (c.items.length === 1) {
+        html += buildPinSvg(c.items[0].act, c.sx, c.sy, false);
+      } else if (state.spiderClusterKey === c.key) {
+        // Radial Spiderfy Fan-Out for co-located situations
+        const n = c.items.length;
+        const radius = Math.max(26, Math.min(64, n * 9));
+        html += `<circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="3" fill="var(--text-3)" />`;
+        c.items.forEach((entry, idx) => {
+          const angle = (-Math.PI / 2) + (2 * Math.PI * idx) / n;
+          const fx = c.sx + Math.cos(angle) * radius;
+          const fy = c.sy + Math.sin(angle) * radius;
+          html += `<line x1="${c.sx.toFixed(1)}" y1="${c.sy.toFixed(1)}" x2="${fx.toFixed(1)}" y2="${fy.toFixed(1)}" stroke="#94a3b8" stroke-opacity="0.55" stroke-width="1" stroke-dasharray="2 2" />`;
+          html += buildPinSvg(entry.act, fx, fy, true);
+        });
+      } else {
+        const maxScore = Math.max(...c.items.map(x => Number(x.act.score) || 0));
+        const hasConfirmed = c.items.some(x => x.act.evidenceState === 'confirmed');
+        const hasSel = c.items.some(x => x.act.id === state.selectedId);
+        const color = sevColor(maxScore);
+        const shouldPulse = hasConfirmed && maxScore >= 7.5;
+        html += `<g class="map-cluster" data-cluster="${escapeHtml(c.key)}" style="cursor:pointer">
+          <circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="15" fill="transparent" />
+          ${shouldPulse ? `<circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="10.5" fill="none" stroke="${color}" stroke-width="1.3" class="pulse-ring" />` : ''}
+          ${hasSel ? `<circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="14" fill="none" stroke="#e6edf3" stroke-width="1.4" stroke-dasharray="3 2" />` : ''}
+          <circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="10" fill="#12171f" stroke="${color}" stroke-width="2" />
+          <text x="${c.sx.toFixed(1)}" y="${(c.sy + 3.8).toFixed(1)}" text-anchor="middle" font-size="11" font-family="JetBrains Mono, monospace" font-weight="700" fill="#e6edf3">${c.items.length > 9 ? '9+' : c.items.length}</text>
+        </g>`;
+      }
+    }
+
+    pinsG.html(html);
+    pinsG.node()._clusters = clusters;
+  }
+
+  function buildPinSvg(act, x, y, showLabel) {
+    const color = sevColor(act.score);
+    const isDev = act.evidenceState !== 'confirmed';
+    const isSensor = act.confidence === 'authoritative';
+    const selected = act.id === state.selectedId;
+    const shouldPulse = !isDev && ((act.score || 0) >= 7.5 || act.signalBreakdown?.isAnomalous);
+    const fx = x.toFixed(1), fy = y.toFixed(1);
+
+    let shape;
+    if (isSensor) {
+      shape = `<polygon points="${fx},${(y - 6.5).toFixed(1)} ${(x + 6.5).toFixed(1)},${fy} ${fx},${(y + 6.5).toFixed(1)} ${(x - 6.5).toFixed(1)},${fy}" fill="${color}" stroke="#080a0d" stroke-width="1.3" />`;
+    } else if (isDev) {
+      shape = `<circle cx="${fx}" cy="${fy}" r="5" fill="#080a0d" stroke="${color}" stroke-width="2" />`;
+    } else {
+      shape = `<circle cx="${fx}" cy="${fy}" r="5.5" fill="${color}" stroke="#080a0d" stroke-width="1.3" />`;
+    }
+
+    const labelText = (act.region || '').slice(0, 14);
+    const labelHtml = showLabel && labelText
+      ? `<g transform="translate(${fx},${(y - 10).toFixed(1)})" style="pointer-events:none">
+          <rect x="-46" y="-13" width="92" height="15" rx="3" fill="#12171f" stroke="#2d384b" stroke-width="0.9" />
+          <text x="0" y="-2.5" text-anchor="middle" font-size="10" font-family="JetBrains Mono, monospace" fill="#e6edf3">${escapeHtml(labelText)}</text>
+        </g>`
+      : '';
+
+    return `<g data-pin="${escapeHtml(act.id)}" style="cursor:pointer">
+      <circle cx="${fx}" cy="${fy}" r="13" fill="transparent" />
+      ${shouldPulse ? `<circle cx="${fx}" cy="${fy}" r="7.5" fill="none" stroke="${color}" stroke-width="1.4" class="pulse-ring" />` : ''}
+      ${selected ? `<circle cx="${fx}" cy="${fy}" r="10.5" fill="none" stroke="#e6edf3" stroke-width="1.5" stroke-dasharray="3 2" />` : ''}
+      ${shape}
+      ${labelHtml}
+    </g>`;
+  }
+
+  function handleClusterClick(clusterKey) {
+    const clusters = pinsG.node()._clusters || [];
+    const cluster = clusters.find(c => c.key === clusterKey);
+    if (!cluster) return;
+
+    // Compute geographic spread among cluster members
+    let maxDistKm = 0;
+    for (let i = 0; i < cluster.items.length; i++) {
+      for (let j = i + 1; j < cluster.items.length; j++) {
+        const a = cluster.items[i].act, b = cluster.items[j].act;
+        maxDistKm = Math.max(maxDistKm, haversineKm(a.lat, a.lng, b.lat, b.lng));
+      }
+    }
+
+    if (maxDistKm > 25 && zoomTransform.k < 5.0) {
+      const avgLat = cluster.items.reduce((sum, x) => sum + x.act.lat, 0) / cluster.items.length;
+      const avgLng = cluster.items.reduce((sum, x) => sum + x.act.lng, 0) / cluster.items.length;
+      state.theater = 'custom';
+      renderTheaterBar();
+      zoomToLonLat(avgLng, avgLat, Math.min(5.8, Math.max(zoomTransform.k * 1.9, 3.8)));
+    } else {
+      state.spiderClusterKey = state.spiderClusterKey === clusterKey ? null : clusterKey;
+      renderPins();
+    }
+  }
+
+  // ── Rendering: Zone 4 (Right Tabbed Intel Rail: Dossier <-> Live Wire) ────
+  function renderRightRail() {
+    const isDossier = state.rightTab === 'dossier';
+    el.tabDossier.classList.toggle('active', isDossier);
+    el.tabDossier.setAttribute('aria-selected', String(isDossier));
+    el.tabWire.classList.toggle('active', !isDossier);
+    el.tabWire.setAttribute('aria-selected', String(!isDossier));
+    el.dossierIndicator.classList.toggle('hidden', !state.selectedId);
+    el.dossierView.classList.toggle('hidden', !isDossier);
+    el.wireView.classList.toggle('hidden', isDossier);
+
+    renderDossier();
+    renderWire();
+  }
+
+  function renderDossier() {
+    const act = state.activities.find(a => a.id === state.selectedId);
+    if (!act) {
+      el.dossierView.innerHTML = '<div class="empty-state">Select any map marker or situation card on the left to inspect its OSINT dossier, signal math, and supporting coverage.</div>';
+      return;
+    }
+
+    const color = sevColor(act.score);
+    const isDev = act.evidenceState !== 'confirmed';
+    const isSensor = act.confidence === 'authoritative';
+    const sig = act.signalBreakdown || {};
+    const precLabel = PRECISION_LABELS[act.locationPrecision] || act.locationPrecision || 'Unknown';
+    const hasCoords = Number.isFinite(act.lat) && Number.isFinite(act.lng);
+    const verBadge = isSensor
+      ? '◆ Verified Agency'
+      : isDev
+        ? `○ Developing (${act.sourceDiversity || 1} origin)`
+        : `● Confirmed (${act.sourceDiversity || 2} origins)`;
+
+    const momBadge = sig.isAnomalous
+      ? `<span class="pill-badge mom-anomalous">⚡ SURGE ${(sig.surgeRatio || 3).toFixed(1)}×</span>`
+      : sig.momentum === 'rising'
+        ? '<span class="pill-badge" style="color:var(--elev);border-color:var(--elev)">↑ RISING</span>'
+        : sig.momentum === 'cooling'
+          ? '<span class="pill-badge" style="color:var(--text-3)">↓ COOLING</span>'
+          : '';
+
+    const highlights = (act.highlights || []).map(h => `<span class="signal-chip">${escapeHtml(h)}</span>`).join('');
+    const parties = (act.parties || []).map(p => `<span class="actor-chip">${escapeHtml(p)}</span>`).join('');
+    const articles = act.topArticles || [];
+
+    el.dossierView.innerHTML = `
+      <div class="dossier-pad">
+        <div>
+          <div class="dossier-kicker-row">
+            <span class="dossier-cat" style="color:${color}">${escapeHtml(act.type || 'Unclassified')}</span>
+            <span class="precision-chip">${escapeHtml(precLabel)}</span>
+          </div>
+          <div class="dossier-title-row" style="margin-top:4px">
+            <h2 class="dossier-region">${escapeHtml(act.region || act.name || 'Unknown')}</h2>
+            ${hasCoords ? '<button type="button" id="centerPinBtn" class="link-action">Center pin ⌖</button>' : ''}
+          </div>
+          <div class="badge-row" style="margin-top:8px">
+            <span class="pill-badge" style="color:${color};border-color:${color}">${act.score != null ? Number(act.score).toFixed(1) : '—'} / 10</span>
+            <span class="pill-badge">${escapeHtml(verBadge)}</span>
+            ${momBadge}
+          </div>
+        </div>
+
+        <div class="dossier-brief">${escapeHtml(act.brief || act.description || act.headline || 'No summary available.')}</div>
+
+        ${(highlights || parties) ? `
+          <div>
+            <div class="section-label">Key Signals &amp; Actors</div>
+            <div class="chip-wrap">${highlights}${parties}</div>
+          </div>` : ''}
+
+        <div>
+          <div class="section-label">Signal &amp; Verification</div>
+          <dl class="signal-table">
+            <dt>Composite Signal</dt><dd>${sig.rawSignal != null ? Number(sig.rawSignal).toFixed(2) : (act.rankScore ?? '—')}</dd>
+            <dt>Decay Half-Life</dt><dd>${sig.halfLifeHours || 8}h (${sig.recencyFactor != null ? Math.round(sig.recencyFactor * 100) + '% fresh' : '—'})</dd>
+            <dt>30d Country Surge</dt><dd>${sig.surgeRatio > 0 ? Number(sig.surgeRatio).toFixed(2) + '× baseline' : 'N/A'}</dd>
+            <dt>Coordinates</dt><dd>${escapeHtml(formatCoords(act.lat, act.lng))}</dd>
+            <dt>Latest Evidence</dt><dd>${escapeHtml(relativeTime(act.newestEvidenceAt || act.lastChecked))} ago</dd>
+          </dl>
+        </div>
+
+        <div id="dossierTrendSlot"></div>
+
+        <div>
+          <div class="section-label">Supporting Coverage (${articles.length})</div>
+          <div class="coverage-list">
+            ${articles.length ? articles.map(a => `
+              <a class="coverage-card" href="${escapeHtml(safeUrl(a.url))}" target="_blank" rel="noopener noreferrer">
+                <div class="coverage-head">
+                  <span>${escapeHtml(a.source || 'Source')}</span>
+                  <span>${escapeHtml(relativeTime(a.publishedAt))} ago ↗</span>
+                </div>
+                <div class="coverage-title">${escapeHtml(a.title || '')}</div>
+                ${a.snippet ? `<div class="coverage-snippet">${escapeHtml(a.snippet)}</div>` : ''}
+              </a>
+            `).join('') : '<div class="empty-state">No linked articles.</div>'}
+          </div>
+        </div>
+      </div>
+    `;
+
+    const centerBtn = document.getElementById('centerPinBtn');
+    if (centerBtn && hasCoords) {
+      centerBtn.addEventListener('click', () => {
+        state.theater = 'custom';
+        renderTheaterBar();
+        zoomToLonLat(act.lng, act.lat, Math.max(zoomTransform.k, 4.2));
+      });
+    }
+
+    // Render cached sparkline immediately if already loaded (zero flash)
+    const cached = state.trendCache.get(act.id);
+    if (cached && cached.length >= 2) mountTrendSparkline(cached, color);
+  }
+
+  function mountTrendSparkline(points, color) {
+    const slot = document.getElementById('dossierTrendSlot');
+    if (!slot || !points || points.length < 2) return;
+    const scores = points.map(p => Number(p.score) || 0).filter(n => n > 0);
+    if (scores.length < 2) return;
+    const coords = scores.map((v, i) => {
+      const px = 6 + (i / (scores.length - 1)) * 248;
+      const py = 38 - ((Math.max(1, Math.min(10, v)) - 1) / 9) * 30;
+      return `${px.toFixed(1)},${py.toFixed(1)}`;
+    }).join(' ');
+    slot.innerHTML = `
+      <div class="dossier-trend">
+        <div class="trend-head">
+          <span>7-Day Severity Trajectory</span>
+          <span style="color:var(--text-1)">${scores[0].toFixed(1)} → ${scores[scores.length - 1].toFixed(1)} / 10</span>
+        </div>
+        <svg viewBox="0 0 260 44" class="trend-svg">
+          <polyline fill="none" stroke="${color}" stroke-width="2" points="${coords}" />
+        </svg>
+      </div>
+    `;
+  }
+
+  async function loadTrendIfAvailable(act) {
+    const url = apiUrl(`/api/trends/${encodeURIComponent(act.id)}?days=7`);
+    if (!url) return; // Cleanly skipped in pure SNAPSHOT mode (zero 404s, zero flash)
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return;
+      const data = await res.json();
+      const pts = Array.isArray(data.trend) ? data.trend : [];
+      state.trendCache.set(act.id, pts);
+      if (state.selectedId === act.id && pts.length >= 2) {
+        mountTrendSparkline(pts, sevColor(act.score));
+      }
+    } catch { /* silent fail-open */ }
+  }
+
+  function renderWire() {
+    const activeIds = new Set(state.activities.map(a => a.id));
+    const filtered = state.wireFilter === 'linked'
+      ? state.news.filter(n => n.situationId && activeIds.has(n.situationId))
+      : state.news;
+
+    el.wireCountBadge.textContent = String(state.news.length);
+    el.mWireCount.textContent = String(state.news.length);
+
+    if (!filtered.length) {
+      el.wireList.innerHTML = '<div class="empty-state">No OSINT wire items in the current 48h window.</div>';
+      return;
+    }
+
+    el.wireList.innerHTML = filtered.map(item => {
+      const linked = item.situationId && activeIds.has(item.situationId);
+      const score = item.score != null ? Number(item.score).toFixed(1) : null;
+      const color = sevColor(item.score);
+      return `
+        <article class="wire-item ${item.isBreaking ? 'breaking' : ''}">
+          <div class="wire-top">
+            <span>${escapeHtml(item.source || 'Wire')}${item.category ? ' · ' + escapeHtml(item.category) : ''}</span>
+            ${score ? `<span class="sev-pill" style="color:${color}">${score}</span>` : ''}
+          </div>
+          <div class="wire-headline">${escapeHtml(item.title || '')}</div>
+          <div class="wire-actions">
+            <span>${escapeHtml(relativeTime(item.publishedAt || item.pubDate))} ago</span>
+            <div style="display:flex;gap:10px;align-items:center">
+              ${linked ? `<button type="button" class="wire-link" data-wire-sit="${escapeHtml(item.situationId)}">Open Dossier →</button>` : ''}
+              <a class="wire-link" href="${escapeHtml(safeUrl(item.url || item.link))}" target="_blank" rel="noopener noreferrer">Source ↗</a>
+            </div>
+          </div>
+        </article>
+      `;
+    }).join('');
+  }
+
+  function renderAll() {
+    renderTopBar();
+    renderLeftControls();
+    renderTheaterBar();
+    renderSituationList();
+    renderPins();
+    renderRightRail();
+  }
+
+  // ── Mobile 3-Tab Switcher ──────────────────────────────────────────────────
+  function setMobileTab(tab) {
+    state.mobileTab = tab;
+    el.workspace.setAttribute('data-mtab', tab);
+    if (tab === 'dossier') state.rightTab = 'dossier';
+    if (tab === 'wire') state.rightTab = 'wire';
+    el.mobileTabs.querySelectorAll('.mobile-tab').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-mtab') === tab);
+    });
+    renderRightRail();
+  }
+
+  // ── Data Loading & Dual-Mode Cold-Start Recovery ──────────────────────────
+  function applyActivitiesPayload(data) {
+    if (!data || !Array.isArray(data.activities)) return;
+    state.envelope = data;
+    state.activities = data.activities;
+    if (state.selectedId && !state.activities.some(a => a.id === state.selectedId)) {
+      state.selectedId = null;
+    }
+    renderAll();
+  }
+
+  function applyNewsPayload(items) {
+    if (!Array.isArray(items)) return;
+    state.news = items;
+    renderWire();
+  }
+
+  async function fetchWithFallback(endpoint) {
+    const primary = apiUrl(endpoint);
+    if (!primary) return null;
+    try {
+      const res = await fetch(primary);
+      if (res.ok) return await res.json();
+    } catch { /* fall through */ }
+
+    if (!useStaticSnapshot && IS_GITHUB_PAGES) {
+      useStaticSnapshot = true;
+      const fallback = apiUrl(endpoint);
+      if (fallback) {
+        try {
+          const res = await fetch(fallback);
+          if (res.ok) return await res.json();
+        } catch { /* ignore */ }
+      }
+    }
+    return null;
+  }
+
+  async function hydrateAll() {
+    const [actData, newsData, escData] = await Promise.all([
+      fetchWithFallback('/api/activities'),
+      fetchWithFallback('/api/news'),
+      fetchWithFallback('/api/escalations'),
+    ]);
+    if (actData) applyActivitiesPayload(actData);
+    if (newsData) applyNewsPayload(newsData.news || newsData.items || []);
+    if (escData) {
+      state.escalations = escData.escalations || [];
+      renderTopBar();
+    }
+  }
+
+  function connectWebSocket() {
+    const url = wsUrl();
+    if (!url) return;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+
+    try {
+      ws = new WebSocket(url);
+    } catch { return; }
+
+    ws.onopen = () => {
+      wsConnected = true;
+      wsRetryMs = 3000;
+      if (CONFIGURED_API) useStaticSnapshot = false; // Cold-start recovery from Fly auto-wake!
+      renderTopBar();
+    };
+
+    ws.onmessage = event => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (CONFIGURED_API) useStaticSnapshot = false;
+        if (msg.type === 'init') {
+          applyActivitiesPayload(msg);
+          if (Array.isArray(msg.news)) applyNewsPayload(msg.news);
+        } else if (msg.type === 'activities_update') {
+          applyActivitiesPayload(msg);
+        } else if (msg.type === 'news_update') {
+          applyNewsPayload(msg.items || msg.news || []);
+        } else if (msg.type === 'escalation' && Array.isArray(msg.escalations)) {
+          state.escalations = [...msg.escalations, ...state.escalations].slice(0, 50);
+          renderTopBar();
+          notifyEscalations(msg.escalations);
+        }
+      } catch { /* ignore malformed ws frame */ }
+    };
+
+    ws.onclose = () => {
+      wsConnected = false;
+      renderTopBar();
+      clearTimeout(wsRetryTimer);
+      wsRetryTimer = setTimeout(() => {
+        wsRetryMs = Math.min(30000, wsRetryMs * 1.6);
+        connectWebSocket();
+      }, wsRetryMs);
+    };
+
+    ws.onerror = () => { try { ws.close(); } catch { /* ignore */ } };
+  }
+
+  // Periodic health probe so Option B recovers from snapshot fallback if WS was temporarily blocked
+  async function probeLiveRecovery() {
+    if (CONFIGURED_API && useStaticSnapshot) {
+      try {
+        const res = await fetch(`${API_BASE}/api/health`);
+        if (res.ok) {
+          useStaticSnapshot = false;
+          await hydrateAll();
+          connectWebSocket();
+        }
+      } catch { /* still waking */ }
+    } else if (!wsConnected) {
+      await hydrateAll();
+    }
+  }
+
+  // ── Browser Notifications (Opt-In) ─────────────────────────────────────────
+  function updateNotifButton() {
+    if (typeof Notification === 'undefined') {
+      el.notifToggleBtn.classList.add('hidden');
+      return;
+    }
+    el.notifToggleBtn.textContent = Notification.permission === 'granted' ? 'Alerts On' : 'Enable Alerts';
+  }
+
+  function notifyEscalations(list) {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    for (const a of list.slice(0, 2)) {
+      new Notification(`Escalation: ${a.name || 'Global Activity'}`, {
+        body: `Severity ${a.previousScore ?? '—'} → ${a.score ?? '—'}/10`,
+      });
+    }
+  }
+
+  // ── Event Wiring ───────────────────────────────────────────────────────────
+  el.topCounters.addEventListener('click', e => {
+    const btn = e.target.closest('[data-status]');
+    if (!btn) return;
+    const st = btn.getAttribute('data-status');
+    state.statusFilter = state.statusFilter === st ? null : st;
+    renderAll();
+  });
+
+  el.evidenceTabs.addEventListener('click', e => {
+    const btn = e.target.closest('[data-evtab]');
+    if (!btn) return;
+    state.evidenceTab = btn.getAttribute('data-evtab');
+    renderAll();
+  });
+
+  el.searchInput.addEventListener('input', e => {
+    state.search = e.target.value.trim();
+    renderSituationList();
+    renderPins();
+  });
+
+  el.categorySelect.addEventListener('change', e => {
+    state.category = e.target.value;
+    renderSituationList();
+    renderPins();
+  });
+
+  el.situationList.addEventListener('click', e => {
+    if (e.target.id === 'resetFiltersBtn') {
+      state.evidenceTab = 'ALL';
+      state.statusFilter = null;
+      state.category = 'ALL';
+      state.search = '';
+      el.searchInput.value = '';
+      renderAll();
+      return;
+    }
+    const card = e.target.closest('[data-sit]');
+    if (card) selectSituation(card.getAttribute('data-sit'), { focusMap: true });
+  });
+
+  el.theaterBar.addEventListener('click', e => {
+    const btn = e.target.closest('[data-theater]');
+    if (!btn) return;
+    const th = THEATERS.find(t => t.id === btn.getAttribute('data-theater'));
+    if (!th) return;
+    state.theater = th.id;
+    state.spiderClusterKey = null;
+    renderTheaterBar();
+    if (!th.center) resetZoom();
+    else zoomToLonLat(th.center[0], th.center[1], th.k);
+  });
+
+  el.zoomInBtn.addEventListener('click', () => svg.transition().duration(220).call(zoomBehavior.scaleBy, 1.5));
+  el.zoomOutBtn.addEventListener('click', () => svg.transition().duration(220).call(zoomBehavior.scaleBy, 1 / 1.5));
+  el.zoomResetBtn.addEventListener('click', resetZoom);
+
+  // Pin & Cluster Click + Hover Tooltip
+  const pinsNode = pinsG.node();
+  pinsNode.addEventListener('click', e => {
+    e.stopPropagation();
+    const clusterEl = e.target.closest('[data-cluster]');
+    if (clusterEl) {
+      handleClusterClick(clusterEl.getAttribute('data-cluster'));
+      return;
+    }
+    const pinEl = e.target.closest('[data-pin]');
+    if (pinEl) {
+      selectSituation(pinEl.getAttribute('data-pin'), { focusMap: false });
+    }
+  });
+
+  pinsNode.addEventListener('pointerover', e => {
+    const pinEl = e.target.closest('[data-pin]');
+    const clusterEl = e.target.closest('[data-cluster]');
+    const rect = el.mapStage.getBoundingClientRect();
+    let title = '', sub = '';
+    if (pinEl) {
+      const act = state.activities.find(a => a.id === pinEl.getAttribute('data-pin'));
+      if (!act) return;
+      title = act.region || act.name;
+      sub = `${act.type} · ${act.score != null ? Number(act.score).toFixed(1) : '—'}/10 · ${act.evidenceState}`;
+    } else if (clusterEl) {
+      const c = (pinsNode._clusters || []).find(x => x.key === clusterEl.getAttribute('data-cluster'));
+      if (!c) return;
+      title = `${c.items.length} co-located situations (${c.items[0].act.region})`;
+      sub = 'Click to zoom or fan out pins';
+    } else return;
+
+    el.mapTooltip.innerHTML = `<div class="map-tooltip-title">${escapeHtml(title)}</div><div class="map-tooltip-sub">${escapeHtml(sub)}</div>`;
+    el.mapTooltip.classList.remove('hidden');
+    el.mapTooltip.style.left = `${Math.min(rect.width - 230, Math.max(10, e.clientX - rect.left + 12))}px`;
+    el.mapTooltip.style.top = `${Math.min(rect.height - 64, Math.max(10, e.clientY - rect.top - 12))}px`;
+  });
+
+  pinsNode.addEventListener('pointerout', e => {
+    if (e.target.closest('[data-pin],[data-cluster]')) el.mapTooltip.classList.add('hidden');
+  });
+
+  // Right Rail Tabs & Wire Actions
+  el.tabDossier.addEventListener('click', () => { state.rightTab = 'dossier'; renderRightRail(); });
+  el.tabWire.addEventListener('click', () => { state.rightTab = 'wire'; renderRightRail(); });
+  el.wireFilterAll.addEventListener('click', () => {
+    state.wireFilter = 'all';
+    el.wireFilterAll.classList.add('active');
+    el.wireFilterLinked.classList.remove('active');
+    renderWire();
+  });
+  el.wireFilterLinked.addEventListener('click', () => {
+    state.wireFilter = 'linked';
+    el.wireFilterLinked.classList.add('active');
+    el.wireFilterAll.classList.remove('active');
+    renderWire();
+  });
+  el.wireList.addEventListener('click', e => {
+    const btn = e.target.closest('[data-wire-sit]');
+    if (btn) selectSituation(btn.getAttribute('data-wire-sit'), { focusMap: true });
+  });
+
+  // Tablet Drawer & Mobile Bottom Tabs
+  el.mobileWireToggle.addEventListener('click', () => el.intelRail.classList.toggle('drawer-open'));
+  el.closeTabletRail.addEventListener('click', () => el.intelRail.classList.remove('drawer-open'));
+  el.mobileTabs.addEventListener('click', e => {
+    const btn = e.target.closest('[data-mtab]');
+    if (btn) setMobileTab(btn.getAttribute('data-mtab'));
+  });
+
+  // Popovers
+  el.telemetryBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    el.alertPopover.classList.add('hidden');
+    const open = el.telemetryPopover.classList.toggle('hidden');
+    el.telemetryBtn.setAttribute('aria-expanded', String(!open));
+  });
+  el.alertBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    el.telemetryPopover.classList.add('hidden');
+    const open = el.alertPopover.classList.toggle('hidden');
+    el.alertBtn.setAttribute('aria-expanded', String(!open));
+  });
+  el.alertList.addEventListener('click', e => {
+    const item = e.target.closest('[data-alert-sit]');
+    if (!item) return;
+    el.alertPopover.classList.add('hidden');
+    const sid = item.getAttribute('data-alert-sit');
+    if (sid) selectSituation(sid, { focusMap: true });
+  });
+  el.notifToggleBtn.addEventListener('click', async () => {
+    if (typeof Notification === 'undefined') return;
+    await Notification.requestPermission();
+    updateNotifButton();
+  });
+  document.addEventListener('click', e => {
+    if (!e.target.closest('#telemetryPopover,#telemetryBtn')) el.telemetryPopover.classList.add('hidden');
+    if (!e.target.closest('#alertPopover,#alertBtn')) el.alertPopover.classList.add('hidden');
+  });
+
+  // Keyboard Navigation
+  window.addEventListener('keydown', e => {
+    const inInput = document.activeElement === el.searchInput || document.activeElement === el.categorySelect;
+    if (e.key === '/' && !inInput) {
+      e.preventDefault();
+      el.searchInput.focus();
+    } else if (e.key === 'Escape') {
+      state.spiderClusterKey = null;
+      el.telemetryPopover.classList.add('hidden');
+      el.alertPopover.classList.add('hidden');
+      el.telemetryBtn.setAttribute('aria-expanded', 'false');
+      el.alertBtn.setAttribute('aria-expanded', 'false');
+      el.intelRail.classList.remove('drawer-open');
+      renderPins();
+    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !inInput) {
+      const list = getFilteredActivities();
+      if (!list.length) return;
+      e.preventDefault();
+      const idx = list.findIndex(a => a.id === state.selectedId);
+      const next = e.key === 'ArrowDown'
+        ? list[(idx + 1) % list.length]
+        : list[(idx <= 0 ? list.length : idx) - 1];
+      selectSituation(next.id, { focusMap: false });
+    }
+  });
+
+  // UTC Clock
+  function tickClock() {
+    el.utcClock.textContent = `${new Date().toISOString().slice(11, 16)} UTC`;
+  }
+
+  // ── Bootstrap ──────────────────────────────────────────────────────────────
+  el.workspace.setAttribute('data-mtab', state.mobileTab);
+  tickClock();
+  updateNotifButton();
+  renderTheaterBar();
+  setInterval(tickClock, 15000);
+  setInterval(probeLiveRecovery, 5 * 60000);
+
+  initMap();
+  hydrateAll();
+  connectWebSocket();
+})();
