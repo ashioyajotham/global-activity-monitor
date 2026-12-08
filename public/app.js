@@ -157,6 +157,8 @@
     telemetryBody: document.getElementById('telemetryBody'),
     alertBtn: document.getElementById('alertBtn'),
     alertCount: document.getElementById('alertCount'),
+    escalationTickerText: document.getElementById('escalationTickerText'),
+    escalationToast: document.getElementById('escalationToast'),
     alertPopover: document.getElementById('alertPopover'),
     alertList: document.getElementById('alertList'),
     notifToggleBtn: document.getElementById('notifToggleBtn'),
@@ -194,6 +196,7 @@
   let projection = d3.geoNaturalEarth1();
   let pathGen = d3.geoPath(projection);
   let zoomTransform = d3.zoomIdentity;
+  let spiderOpenedTransform = null;
   let worldFeatures = null;
   let worldBorders = null;
   let mapReady = false;
@@ -207,8 +210,14 @@
     .on('zoom', event => {
       zoomTransform = event.transform;
       viewportG.attr('transform', zoomTransform.toString());
-      if (event.sourceEvent && state.spiderClusterKey) {
-        state.spiderClusterKey = null;
+      // Only collapse spiderfy on an intentional zoom or >14px pan — NEVER on 1-2px trackpad click jitter!
+      if (event.sourceEvent && state.spiderClusterKey && spiderOpenedTransform) {
+        const scaleChanged = Math.abs(zoomTransform.k - spiderOpenedTransform.k) > 0.02;
+        const pannedFar = Math.hypot(zoomTransform.x - spiderOpenedTransform.x, zoomTransform.y - spiderOpenedTransform.y) > 14;
+        if (scaleChanged || pannedFar) {
+          state.spiderClusterKey = null;
+          spiderOpenedTransform = null;
+        }
       }
       renderPins();
     });
@@ -216,8 +225,9 @@
   svg.call(zoomBehavior);
 
   svg.on('click', event => {
-    if (!event.target.closest('[data-pin],[data-cluster]') && state.spiderClusterKey) {
+    if (!event.target.closest('[data-pin],[data-cluster],[data-spider-close]') && state.spiderClusterKey) {
       state.spiderClusterKey = null;
+      spiderOpenedTransform = null;
       renderPins();
     }
   });
@@ -403,20 +413,32 @@
       <dt>Situations</dt><dd>${state.activities.length} active</dd>
     `;
 
-    // Escalation bell
+    // Top-Center Escalation Ticker & Popover
     el.alertCount.textContent = String(state.escalations.length);
+    el.alertBtn.classList.toggle('has-alerts', state.escalations.length > 0);
     if (!state.escalations.length) {
+      el.escalationTickerText.textContent = 'No active escalations';
       el.alertList.innerHTML = '<div class="empty-state">No confirmed severity escalations in the current window.</div>';
     } else {
-      el.alertList.innerHTML = state.escalations.slice(0, 15).map(al => `
+      const latest = state.escalations[0];
+      const delta = latest.previousScore != null
+        ? `${latest.previousScore} → ${latest.score ?? '—'}/10`
+        : `${latest.score ?? '—'}/10`;
+      const age = relativeTime(latest.recordedAt || latest.at);
+      const agePart = age !== '—' ? ` · ${age}` : '';
+      el.escalationTickerText.textContent = `${latest.name || latest.title || 'Escalation'} · ${delta}${agePart}`;
+      el.alertList.innerHTML = state.escalations.slice(0, 15).map(al => {
+        const dStr = al.previousScore != null ? `${al.previousScore} → ${al.score ?? '—'} / 10` : `${al.score ?? '—'} / 10`;
+        const aStr = relativeTime(al.recordedAt || al.at);
+        return `
         <button type="button" class="alert-item" data-alert-sit="${escapeHtml(al.situationId || '')}">
           <div class="alert-item-top">
-            <span style="color:${sevColor(al.score)}">${escapeHtml(al.previousScore ?? '—')} → ${escapeHtml(al.score ?? '—')} / 10</span>
-            <span class="mono-muted">${escapeHtml(relativeTime(al.recordedAt || al.at))}</span>
+            <span style="color:${sevColor(al.score)}">${escapeHtml(dStr)}</span>
+            <span class="mono-muted">${escapeHtml(aStr === '—' ? 'Confirmed' : aStr + ' ago')}</span>
           </div>
           <div class="alert-item-title">${escapeHtml(al.name || al.title || 'Escalation alert')}</div>
-        </button>
-      `).join('');
+        </button>`;
+      }).join('');
     }
   }
 
@@ -537,24 +559,28 @@
       if (c.items.length === 1) {
         html += buildPinSvg(c.items[0].act, c.sx, c.sy, false);
       } else if (state.spiderClusterKey === c.key) {
-        // Radial Spiderfy Fan-Out for co-located situations
+        // Wide Radial Spiderfy Fan-Out with outward-aligned clickable labels + explicit × hub
         const n = c.items.length;
-        const radius = Math.max(26, Math.min(64, n * 9));
-        html += `<circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="3" fill="var(--text-3)" />`;
+        const radius = Math.max(52, Math.min(96, 38 + n * 14));
+        const cx = c.sx.toFixed(1), cy = c.sy.toFixed(1);
         c.items.forEach((entry, idx) => {
           const angle = (-Math.PI / 2) + (2 * Math.PI * idx) / n;
           const fx = c.sx + Math.cos(angle) * radius;
           const fy = c.sy + Math.sin(angle) * radius;
-          html += `<line x1="${c.sx.toFixed(1)}" y1="${c.sy.toFixed(1)}" x2="${fx.toFixed(1)}" y2="${fy.toFixed(1)}" stroke="#94a3b8" stroke-opacity="0.55" stroke-width="1" stroke-dasharray="2 2" />`;
-          html += buildPinSvg(entry.act, fx, fy, true);
+          html += `<line x1="${cx}" y1="${cy}" x2="${fx.toFixed(1)}" y2="${fy.toFixed(1)}" stroke="#94a3b8" stroke-opacity="0.6" stroke-width="1.2" stroke-dasharray="2 2" />`;
+          html += buildPinSvg(entry.act, fx, fy, true, angle);
         });
+        html += `<g data-spider-close="1" role="button" aria-label="Collapse cluster" style="cursor:pointer">
+          <circle cx="${cx}" cy="${cy}" r="11" fill="#12171f" stroke="#64748b" stroke-width="1.3" />
+          <text x="${cx}" y="${(c.sy + 3.8).toFixed(1)}" text-anchor="middle" font-size="11" font-family="JetBrains Mono, monospace" font-weight="700" fill="#e6edf3">×</text>
+        </g>`;
       } else {
         const maxScore = Math.max(...c.items.map(x => Number(x.act.score) || 0));
         const hasConfirmed = c.items.some(x => x.act.evidenceState === 'confirmed');
         const hasSel = c.items.some(x => x.act.id === state.selectedId);
         const color = sevColor(maxScore);
         const shouldPulse = hasConfirmed && maxScore >= 7.5;
-        html += `<g class="map-cluster" data-cluster="${escapeHtml(c.key)}" style="cursor:pointer">
+        html += `<g class="map-cluster" data-cluster="${escapeHtml(c.key)}" role="button" aria-label="${c.items.length} co-located situations near ${escapeHtml(c.items[0].act.region || 'theater')}" style="cursor:pointer">
           <circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="15" fill="transparent" />
           ${shouldPulse ? `<circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="10.5" fill="none" stroke="${color}" stroke-width="1.3" class="pulse-ring" />` : ''}
           ${hasSel ? `<circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="14" fill="none" stroke="#e6edf3" stroke-width="1.4" stroke-dasharray="3 2" />` : ''}
@@ -568,7 +594,7 @@
     pinsG.node()._clusters = clusters;
   }
 
-  function buildPinSvg(act, x, y, showLabel) {
+  function buildPinSvg(act, x, y, showLabel, rayAngle = -Math.PI / 2) {
     const color = sevColor(act.score);
     const isDev = act.evidenceState !== 'confirmed';
     const isSensor = act.confidence === 'authoritative';
@@ -580,21 +606,32 @@
     if (isSensor) {
       shape = `<polygon points="${fx},${(y - 6.5).toFixed(1)} ${(x + 6.5).toFixed(1)},${fy} ${fx},${(y + 6.5).toFixed(1)} ${(x - 6.5).toFixed(1)},${fy}" fill="${color}" stroke="#080a0d" stroke-width="1.3" />`;
     } else if (isDev) {
-      shape = `<circle cx="${fx}" cy="${fy}" r="5" fill="#080a0d" stroke="${color}" stroke-width="2" />`;
+      shape = `<circle cx="${fx}" cy="${fy}" r="5.2" fill="#080a0d" stroke="${color}" stroke-width="2" />`;
     } else {
-      shape = `<circle cx="${fx}" cy="${fy}" r="5.5" fill="${color}" stroke="#080a0d" stroke-width="1.3" />`;
+      shape = `<circle cx="${fx}" cy="${fy}" r="5.8" fill="${color}" stroke="#080a0d" stroke-width="1.3" />`;
     }
 
-    const labelText = (act.region || '').slice(0, 14);
-    const labelHtml = showLabel && labelText
-      ? `<g transform="translate(${fx},${(y - 10).toFixed(1)})" style="pointer-events:none">
-          <rect x="-46" y="-13" width="92" height="15" rx="3" fill="#12171f" stroke="#2d384b" stroke-width="0.9" />
-          <text x="0" y="-2.5" text-anchor="middle" font-size="10" font-family="JetBrains Mono, monospace" fill="#e6edf3">${escapeHtml(labelText)}</text>
-        </g>`
-      : '';
+    const labelText = (act.region || '').slice(0, 18);
+    let labelHtml = '';
+    if (showLabel && labelText) {
+      // Position label pill outward along the ray angle so neighboring spider pins never overlap!
+      const cos = Math.cos(rayAngle);
+      const sin = Math.sin(rayAngle);
+      const boxW = Math.max(62, labelText.length * 6.8 + 14);
+      let rx = -boxW / 2, ry = -24;
+      if (cos > 0.35) { rx = 11; ry = -8.5; }
+      else if (cos < -0.35) { rx = -(boxW + 11); ry = -8.5; }
+      else if (sin > 0.35) { rx = -boxW / 2; ry = 11; }
+      const tx = (rx + boxW / 2).toFixed(1);
+      const ty = (ry + 11.5).toFixed(1);
+      labelHtml = `<g transform="translate(${fx},${fy})">
+        <rect x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${boxW.toFixed(1)}" height="17" rx="3.5" fill="#12171f" stroke="${selected ? '#e6edf3' : '#2d384b'}" stroke-width="${selected ? '1.3' : '0.9'}" />
+        <text x="${tx}" y="${ty}" text-anchor="middle" font-size="10.5" font-family="JetBrains Mono, monospace" fill="#e6edf3">${escapeHtml(labelText)}</text>
+      </g>`;
+    }
 
-    return `<g data-pin="${escapeHtml(act.id)}" style="cursor:pointer">
-      <circle cx="${fx}" cy="${fy}" r="13" fill="transparent" />
+    return `<g data-pin="${escapeHtml(act.id)}" role="button" aria-label="${escapeHtml(act.region || act.name || 'Situation')} ${escapeHtml(act.type || '')}" style="cursor:pointer">
+      <circle cx="${fx}" cy="${fy}" r="14" fill="transparent" />
       ${shouldPulse ? `<circle cx="${fx}" cy="${fy}" r="7.5" fill="none" stroke="${color}" stroke-width="1.4" class="pulse-ring" />` : ''}
       ${selected ? `<circle cx="${fx}" cy="${fy}" r="10.5" fill="none" stroke="#e6edf3" stroke-width="1.5" stroke-dasharray="3 2" />` : ''}
       ${shape}
@@ -623,7 +660,9 @@
       renderTheaterBar();
       zoomToLonLat(avgLng, avgLat, Math.min(5.8, Math.max(zoomTransform.k * 1.9, 3.8)));
     } else {
-      state.spiderClusterKey = state.spiderClusterKey === clusterKey ? null : clusterKey;
+      const closing = state.spiderClusterKey === clusterKey;
+      state.spiderClusterKey = closing ? null : clusterKey;
+      spiderOpenedTransform = closing ? null : { k: zoomTransform.k, x: zoomTransform.x, y: zoomTransform.y };
       renderPins();
     }
   }
@@ -923,6 +962,7 @@
         } else if (msg.type === 'escalation' && Array.isArray(msg.escalations)) {
           state.escalations = [...msg.escalations, ...state.escalations].slice(0, 50);
           renderTopBar();
+          if (msg.escalations[0]) showEscalationToast(msg.escalations[0]);
           notifyEscalations(msg.escalations);
         }
       } catch { /* ignore malformed ws frame */ }
@@ -964,6 +1004,21 @@
       return;
     }
     el.notifToggleBtn.textContent = Notification.permission === 'granted' ? 'Alerts On' : 'Enable Alerts';
+  }
+
+  let toastTimer = null;
+  function showEscalationToast(alert) {
+    if (!el.escalationToast || !alert) return;
+    const color = sevColor(alert.score);
+    el.escalationToast.innerHTML = `
+      <span style="color:${color};font-weight:700">▲ ESCALATION</span>
+      <span>${escapeHtml(alert.name || alert.title || 'Situation escalated')} (${escapeHtml(alert.previousScore ?? '—')} → ${escapeHtml(alert.score ?? '—')}/10)</span>
+      <button type="button" class="toast-dismiss" aria-label="Dismiss notification">✕</button>
+    `;
+    el.escalationToast.dataset.sitId = alert.situationId || '';
+    el.escalationToast.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.escalationToast.classList.add('hidden'), 9000);
   }
 
   function notifyEscalations(list) {
@@ -1033,10 +1088,21 @@
   el.zoomOutBtn.addEventListener('click', () => svg.transition().duration(220).call(zoomBehavior.scaleBy, 1 / 1.5));
   el.zoomResetBtn.addEventListener('click', resetZoom);
 
-  // Pin & Cluster Click + Hover Tooltip
+  // Pin & Cluster Click + Hover Tooltip (stop pointerdown/mousedown so d3.zoom never hijacks clicks!)
   const pinsNode = pinsG.node();
+  const stopPinDrag = e => {
+    if (e.target.closest('[data-pin],[data-cluster],[data-spider-close]')) e.stopPropagation();
+  };
+  pinsNode.addEventListener('pointerdown', stopPinDrag);
+  pinsNode.addEventListener('mousedown', stopPinDrag);
   pinsNode.addEventListener('click', e => {
     e.stopPropagation();
+    if (e.target.closest('[data-spider-close]')) {
+      state.spiderClusterKey = null;
+      spiderOpenedTransform = null;
+      renderPins();
+      return;
+    }
     const clusterEl = e.target.closest('[data-cluster]');
     if (clusterEl) {
       handleClusterClick(clusterEl.getAttribute('data-cluster'));
@@ -1047,6 +1113,18 @@
       selectSituation(pinEl.getAttribute('data-pin'), { focusMap: false });
     }
   });
+
+  if (el.escalationToast) {
+    el.escalationToast.addEventListener('click', e => {
+      if (e.target.closest('.toast-dismiss')) {
+        el.escalationToast.classList.add('hidden');
+        return;
+      }
+      const sid = el.escalationToast.dataset.sitId;
+      el.escalationToast.classList.add('hidden');
+      if (sid) selectSituation(sid, { focusMap: true });
+    });
+  }
 
   pinsNode.addEventListener('pointerover', e => {
     const pinEl = e.target.closest('[data-pin]');

@@ -21,7 +21,21 @@
         <h1 class="brand-title">Global Activity Monitor</h1>
       </div>
 
-      <div id="topCounters" class="topbar-counters" role="group" aria-label="Watch-floor status filters"></div>
+      <!-- Live Escalation Notifications Ticker & Dropdown (Prime Top-Center Slot) -->
+      <div class="popover-anchor topbar-notif-wrap">
+        <button id="alertBtn" type="button" class="escalation-ticker" aria-label="Escalations and notifications" aria-expanded="false" aria-controls="alertPopover">
+          <span class="bell-glyph" aria-hidden="true">▲</span>
+          <span id="escalationTickerText" class="ticker-text">No active escalations</span>
+          <span id="alertCount" class="ticker-count mono-num">0</span>
+        </button>
+        <div id="alertPopover" class="popover-card popover-center popover-wide hidden" role="dialog" aria-label="Recent escalations">
+          <div class="popover-head">
+            <span>Escalation Notifications</span>
+            <button id="notifToggleBtn" type="button" class="mini-btn">Enable Alerts</button>
+          </div>
+          <div id="alertList" class="alert-list"></div>
+        </div>
+      </div>
 
       <div class="topbar-right">
         <button id="mobileWireToggle" type="button" class="icon-pill tablet-only" aria-label="Toggle intelligence rail">
@@ -44,24 +58,12 @@
           </div>
         </div>
 
-        <!-- Escalation Bell & Alert Opt-In Popover -->
-        <div class="popover-anchor">
-          <button id="alertBtn" type="button" class="icon-pill" aria-label="Escalations and notifications" aria-expanded="false" aria-controls="alertPopover">
-            <span class="bell-glyph" aria-hidden="true">▲</span>
-            <span id="alertCount" class="mono-num">0</span>
-          </button>
-          <div id="alertPopover" class="popover-card popover-wide hidden" role="dialog" aria-label="Recent escalations">
-            <div class="popover-head">
-              <span>Confirmed Escalations</span>
-              <button id="notifToggleBtn" type="button" class="mini-btn">Enable Alerts</button>
-            </div>
-            <div id="alertList" class="alert-list"></div>
-          </div>
-        </div>
-
         <time id="utcClock" class="utc-clock" aria-label="UTC time">--:-- UTC</time>
       </div>
     </header>
+
+    <!-- Live Pop-up Escalation Toast Banner (anchored cleanly under top nav) -->
+    <div id="escalationToast" class="escalation-toast hidden" role="status" aria-live="polite"></div>
 
     <!-- MAIN 3-COLUMN WORKSPACE -->
     <main class="workspace" id="workspace">
@@ -83,7 +85,7 @@
       <section class="map-stage" id="mapStage" aria-label="Interactive global crisis map">
         <div id="theaterBar" class="theater-bar" role="group" aria-label="Jump to geographic theater"></div>
 
-        <svg id="worldSvg" class="world-svg" role="img" aria-label="Global situations map">
+        <svg id="worldSvg" class="world-svg" role="region" aria-label="Global situations map">
           <g id="mapViewport">
             <path id="spherePath" class="map-sphere"></path>
             <path id="graticulePath" class="map-graticule"></path>
@@ -95,22 +97,25 @@
 
         <div id="mapTooltip" class="map-tooltip hidden" role="tooltip"></div>
 
-        <!-- Compact Pin Legend -->
-        <div class="map-legend" aria-label="Map marker legend">
-          <span class="legend-item"><i class="swatch crit"></i>≥7.5</span>
-          <span class="legend-item"><i class="swatch elev"></i>4.5–7.4</span>
-          <span class="legend-item"><i class="swatch mon"></i>&lt;4.5</span>
-          <span class="legend-sep">|</span>
-          <span class="legend-item">● Confirmed</span>
-          <span class="legend-item">◆ Sensor</span>
-          <span class="legend-item">○ Developing</span>
-        </div>
-
         <!-- Zoom Controls -->
         <div class="zoom-controls" role="group" aria-label="Map zoom controls">
           <button id="zoomInBtn" type="button" class="zoom-btn" title="Zoom in (+)">+</button>
           <button id="zoomOutBtn" type="button" class="zoom-btn" title="Zoom out (−)">−</button>
           <button id="zoomResetBtn" type="button" class="zoom-btn" title="Reset view (0)">⟲</button>
+        </div>
+
+        <!-- Bottom Watchbar: Status Rankings below the map + Compact Pin Legend -->
+        <div class="map-bottom-bar">
+          <div id="topCounters" class="bottom-rankings" role="group" aria-label="Watch-floor status rankings"></div>
+          <div class="map-legend" aria-label="Map marker legend">
+            <span class="legend-item"><i class="swatch crit"></i>≥7.5</span>
+            <span class="legend-item"><i class="swatch elev"></i>4.5–7.4</span>
+            <span class="legend-item"><i class="swatch mon"></i>&lt;4.5</span>
+            <span class="legend-sep">|</span>
+            <span class="legend-item">● Confirmed</span>
+            <span class="legend-item">◆ Sensor</span>
+            <span class="legend-item">○ Developing</span>
+          </div>
         </div>
       </section>
 

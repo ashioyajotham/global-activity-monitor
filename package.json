@@ -1,6 +1,6 @@
 {
   "name": "global-activity-monitor",
-  "version": "5.5.0",
+  "version": "5.5.1",
   "description": "OSINT geopolitical & crisis monitor with offline 34k-city GeoNames + Natural Earth polygon geo-engine, Gemini triage + 256d semantic clustering, Laplace-smoothed country anomaly surges, and Dual-Mode GitHub Pages deployment",
   "main": "server.js",
   "scripts": {
