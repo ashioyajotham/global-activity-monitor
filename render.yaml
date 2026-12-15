@@ -1,14 +1,10 @@
-# Render Blueprint for Global Activity Monitor live backend (Option B)
+# Render Blueprint for Global Activity Monitor live backend (Option B — Free Tier, no card required)
 services:
   - type: web
     name: global-activity-monitor-api
     runtime: docker
-    plan: starter
+    plan: free
     healthCheckPath: /api/health
-    disk:
-      name: monitor-sqlite
-      mountPath: /data
-      sizeGB: 1
     envVars:
       - key: HOST
         value: 0.0.0.0
@@ -18,6 +14,10 @@ services:
         value: /data/monitor.db
       - key: CORS_ORIGINS
         value: https://ashioyajotham.github.io
+      - key: GEMINI_MODEL
+        value: gemini-4-carbon
+      - key: GEMINI_EMBEDDING_MODEL
+        value: gemini-embedding-2
       - key: GEMINI_API_KEY
         sync: false
       - key: GOOGLE_MAPS_API_KEY
