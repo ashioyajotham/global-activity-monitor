@@ -1,32 +1,72 @@
 # Global Activity Monitor
 
-An OSINT geopolitical & global crisis monitor combining **authoritative agency feeds** (USGS, GDACS, NASA EONET), **multi-outlet news corroboration** (RSS + GDELT DOC 2.0), and **optional batched Gemini structured triage** on a real-time world map — deployable both as a **24/7 live WebSocket server** and on **GitHub Pages (`ashioyajotham.github.io/global-activity-monitor`)** in Dual-Mode.
+An OSINT geopolitical and global crisis monitor combining **authoritative agency feeds** (USGS, GDACS, NASA EONET), **multi-outlet news corroboration** (RSS + GDELT DOC 2.0), and **optional Gemini structured triage & semantic clustering** on a real-time world map — deployable both as a **live WebSocket server** and as a **Dual-Mode GitHub Pages watch floor**.
+
+**Live Watch Floor:** [ashioyajotham.github.io/global-activity-monitor](https://ashioyajotham.github.io/global-activity-monitor/)
 
 ---
 
-## Architecture (`evidence-v1` v5.4)
+## Overview
 
-- **Authoritative Crisis Feeds ([crisis-feeds.js](file:///Users/ashioyajotham/global-activity-monitor/crisis-feeds.js))**
-  - **USGS Earthquakes**: M6.0+ or M5.0+ with elevated PAGER (`yellow`/`orange`/`red`) or tsunami advisories, continuous physical severity scaling.
-  - **GDACS**: Acute Orange/Red disaster alerts (cyclones, floods, earthquakes, volcanoes, wildfires) using continuous `alertscore` scaling.
-  - **NASA EONET v3**: Satellite-tracked severe storms, volcanoes, floods, and wildfires (Point & Polygon support, intensity scaling).
-  - **Optional ReliefWeb v2 (UN OCHA)**: Enabled when `RELIEFWEB_APPNAME` is set.
-- **Adaptive News Ingestion & GDELT GKG Themes ([feeds.js](file:///Users/ashioyajotham/global-activity-monitor/feeds.js), [discovery.js](file:///Users/ashioyajotham/global-activity-monitor/discovery.js))**
-  - **12 international/regional RSS feeds** with conditional HTTP `ETag` / `If-Modified-Since` (`304 Not Modified`) caching and adaptive `3m`–`30m` publish-cadence polling.
-  - **4 consolidated English GDELT DOC 2.0 queries** combining GKG taxonomic themes (`theme:ARMEDCONFLICT`, `theme:TERROR`, `theme:NATURAL_DISASTER`, `theme:CRISISLEX_CRISISLEXREC`, `theme:PROTEST`, `theme:SANCTIONS`) with targeted kinetic phrases.
-- **Offline Geospatial Engine ([geo-engine.js](file:///Users/ashioyajotham/global-activity-monitor/geo-engine.js), [countries-data.js](file:///Users/ashioyajotham/global-activity-monitor/countries-data.js))**
-  - **34,269-city GeoNames `cities15000` offline gazetteer** (`data/cities.json`) disambiguating homonyms (`Tripoli, LY` vs `Tripoli, LB`) by `(countryCodeHint, population)`.
-  - **Exact Natural Earth `110m` TopoJSON point-in-polygon reverse geocoding** (`data/world-110m.json` + 85 km coastal/island buffer), resolving peripheral territories like Kamchatka to Russia and open-ocean epicenters to their true ocean basin (`OC`).
-- **Semantic Clustering, Corroboration & Anomaly Surge Ranking ([pipeline.js](file:///Users/ashioyajotham/global-activity-monitor/pipeline.js), [llm-triage.js](file:///Users/ashioyajotham/global-activity-monitor/llm-triage.js), [embeddings.js](file:///Users/ashioyajotham/global-activity-monitor/embeddings.js))**
-  - **8-Category OSINT Taxonomy**: `Armed Conflict`, `Terrorism & Insurgency`, `Military Operations`, `Geopolitical Tension`, `Diplomacy`, `Civil Unrest`, `Humanitarian Crisis`, `Disaster`.
-  - **3-Tier Semantic Clustering**: Gemini 4 Carbon (`gemini-4-carbon`) canonical `incidentKey` → Gemini Embedding 2 (`gemini-embedding-2`) 256d SQLite-cached cosine similarity (`>= 0.76`) → corpus IDF-weighted rare-token similarity fallback.
-  - **Category-Aware Decay & Laplace-Smoothed Country Anomaly Surges**: Half-lives tuned per category (`6h` kinetic combat to `18h` disasters/humanitarian) + 30-day rolling country activity baseline (`getCountryBaselines`) surfacing quiet-theater flare-ups (`↑ ANOMALOUS SURGE`).
+Global Activity Monitor turns high-volume international news and physical disaster telemetry into an analyst-ready global situation picture. Rather than plotting raw headlines or keyword hits, it verifies whether an event is corroborated by independent reporting origins (or confirmed by an authoritative agency), resolves where the event physically occurred, scores severity on a continuous `1.0–10.0` scale, and tracks momentum and regional surges over time.
+
+### Watch-Floor Interface
+
+- **Interactive Global Map**: Full-bleed Natural Earth projection with smooth zoom/pan, regional theater jump presets (`Global`, `Middle East`, `Europe`, `Africa`, `Asia-Pacific`, `Americas`), screen-space collision clustering, and radial spiderfying for co-located incidents.
+- **Visual Signal Encoding**: Marker color reflects severity (`Critical >= 7.5`, `Elevated 4.5–7.4`, `Monitoring < 4.5`), while marker geometry separates verification state (`●` multi-source confirmed, `◆` verified agency sensor, `○` single-origin developing).
+- **Ranked Situation Feed**: Filterable by verification state (`All`, `Confirmed`, `Developing`), keyword search (`/`), and an 8-category OSINT taxonomy (`Armed Conflict`, `Terrorism & Insurgency`, `Military Operations`, `Geopolitical Tension`, `Diplomacy`, `Civil Unrest`, `Humanitarian Crisis`, `Disaster`).
+- **Situation Dossier & 48h Live Wire**: Docked right rail switching between a structured intelligence dossier (executive brief, key signals & actors, signal breakdown, coordinates, 7-day severity sparkline, and deduplicated supporting coverage) and a 48-hour OSINT wire.
+- **Live Escalations & Telemetry**: Top-center escalation ticker with pop-up notifications and opt-in browser alerts, bottom watchbar status rankings, and a system telemetry popover showing transport mode (`LIVE · WS` vs. `SNAPSHOT`) and per-provider health.
 
 ---
 
-## Running Locally
+## How It Works
 
-Requires Node.js `>=22`. *(Note: if using Homebrew Node 26 on macOS without bundled root CAs, prefix with `NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem`.)*
+```text
+  RSS (12 feeds) + GDELT DOC 2.0 + Crisis Agencies (USGS · GDACS · NASA EONET · ReliefWeb)
+                                           │
+                                           ▼
+        Structured Triage (Gemini 4 Carbon / Deterministic Rules) & Noise Guardrails
+                                           │
+                                           ▼
+     Offline Geospatial Resolution (34k-City GeoNames Gazetteer + Natural Earth Polygons)
+                                           │
+                                           ▼
+   Semantic Clustering (Incident Key → Gemini Embedding 2 256d Vectors → IDF Fallback)
+                                           │
+                                           ▼
+    Corroboration, Category-Aware Decay, 30-Day Country Surge Baselines & SQLite Storage
+                                           │
+                                           ▼
+              Express REST + WebSocket Server  ◄──►  Dual-Mode Web Watch Floor
+```
+
+- **Ingestion**: Combines zero-key physical crisis feeds (USGS earthquakes, GDACS acute Orange/Red alerts, NASA EONET severe storms/volcanoes/wildfires, plus optional ReliefWeb v2) with 12 international/regional RSS feeds using conditional HTTP (`ETag` / `If-Modified-Since`) and adaptive publish-cadence polling, alongside GDELT DOC 2.0 GKG queries.
+- **Triage & Clustering**: When `GEMINI_API_KEY` is configured, uncached English articles are triaged in batches and embedded into 256-dimensional vectors stored permanently in SQLite so each article is processed once. Without an API key (or on transient errors), the pipeline fails open to deterministic OSINT rules and corpus IDF-weighted similarity.
+- **Geospatial Accuracy**: Resolves towns, sub-national theaters, and maritime chokepoints offline via a compiled GeoNames gazetteer (`data/cities.json`) and performs exact point-in-polygon reverse geocoding over Natural Earth country geometries (`data/world-110m.json`) so peripheral territories and open-ocean events pin accurately.
+- **Evidence & Ranking**: News-derived situations require at least two independent reporting origins to confirm, while agency feeds confirm directly. Ranking combines continuous severity, category-specific exponential decay half-lives (`6h–18h`), logarithmic source corroboration, 3-hour velocity, and Laplace-smoothed 30-day country activity baselines.
+
+---
+
+## Project Structure
+
+| Path | Role |
+|---|---|
+| [server.js](server.js) | Express REST API, WebSocket broadcast server, discovery scheduler, CORS & optional Basic Auth |
+| [pipeline.js](pipeline.js) | Deduplication, OSINT classification, clustering, corroboration, signal ranking, and brief curation |
+| [llm-triage.js](llm-triage.js) & [embeddings.js](embeddings.js) | Batched Gemini structured triage (`gemini-4-carbon`) and 256d semantic embeddings (`gemini-embedding-2`) |
+| [geo-engine.js](geo-engine.js) & [countries-data.js](countries-data.js) | Offline GeoNames city resolver, Natural Earth point-in-polygon reverse geocoder, and maritime/actor data |
+| [feeds.js](feeds.js), [discovery.js](discovery.js), [crisis-feeds.js](crisis-feeds.js) | Adaptive RSS polling, GDELT DOC 2.0 GKG queries, and USGS/GDACS/EONET/ReliefWeb parsers |
+| [db.js](db.js) | SQLite (`better-sqlite3` WAL) storage for runs, snapshots, triage/embedding caches, and 30-day retention |
+| [index.html](index.html), [public/styles.css](public/styles.css), [public/app.js](public/app.js) | Zero-build modular frontend watch floor with D3 v7 map and Dual-Mode WebSocket/Snapshot transport |
+| [archive/index.legacy.html](archive/index.legacy.html) | Archived single-file legacy UI preserved for reference |
+| [scripts/build-static.js](scripts/build-static.js) & [scripts/build-gazetteer.js](scripts/build-gazetteer.js) | Dual-Mode static bundle builder and offline GeoNames/Natural Earth gazetteer compiler |
+
+---
+
+## Quick Start
+
+Requires **Node.js `>= 22`**.
 
 ```bash
 npm install
@@ -34,31 +74,44 @@ cp .env.example .env
 npm start
 ```
 
-Open `http://127.0.0.1:4000`.
+Open `http://127.0.0.1:4000`. *(On macOS with Homebrew Node 26 where system root CAs are not bundled, run with `NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem npm start`.)*
+
+### Key Environment Variables
+
+All external keys are optional — the app runs out of the box with zero API keys using deterministic rules and offline geospatial data.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` / `HOST` | `4000` / `127.0.0.1` | Server bind address |
+| `DB_PATH` | `./monitor.db` | SQLite database file path |
+| `CORS_ORIGINS` | *(empty)* | Comma-separated allowed origins for cross-origin frontends (e.g. `https://ashioyajotham.github.io`) |
+| `AUTH_USER` / `AUTH_PASSWORD` | `monitor` / *(empty)* | Optional HTTP Basic Auth (disabled when password is empty) |
+| `GEMINI_API_KEY` | *(empty)* | Enables batched structured triage and 256d semantic clustering |
+| `GEMINI_MODEL` | `gemini-4-carbon` | Gemini model used for structured OSINT triage |
+| `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-2` | Gemini model used for 256d article embeddings |
+| `RELIEFWEB_APPNAME` | *(empty)* | Enables UN OCHA ReliefWeb v2 humanitarian feed |
+| `GOOGLE_MAPS_API_KEY` | *(empty)* | Optional fallback geocoding API (cached in SQLite) |
 
 ---
 
-## Deploying to `ashioyajotham.github.io/global-activity-monitor` (Option B + Dual-Mode)
+## Deployment (Dual-Mode Hosting)
 
-The app supports **Dual-Mode Hosting**:
+Global Activity Monitor supports **Dual-Mode Hosting**, pairing a static GitHub Pages frontend with any live Docker backend:
 
-1. **GitHub Pages UI + Automatic Static Snapshot Fallback ([.github/workflows/deploy-pages.yml](file:///Users/ashioyajotham/global-activity-monitor/.github/workflows/deploy-pages.yml))**:
-   - In GitHub repository **Settings → Pages**, set **Source** to **GitHub Actions**.
-   - Every push to `main` (and every 20 minutes via cron) runs `npm run build:static` ([scripts/build-static.js](file:///Users/ashioyajotham/global-activity-monitor/scripts/build-static.js)), publishing `index.html` + fresh `./data/*.json` snapshots to `https://ashioyajotham.github.io/global-activity-monitor/`.
-   - Optional repository secrets: `GEMINI_API_KEY`, `GOOGLE_MAPS_API_KEY`.
-2. **Option B — Live 24/7 WebSocket Backend ([Dockerfile](file:///Users/ashioyajotham/global-activity-monitor/Dockerfile), [fly.toml](file:///Users/ashioyajotham/global-activity-monitor/fly.toml), [render.yaml](file:///Users/ashioyajotham/global-activity-monitor/render.yaml))**:
-   - Deploy the included `Dockerfile` to **Fly.io** (`fly launch --copy-config`) or **Render** (`render.yaml` Blueprint), with `CORS_ORIGINS=https://ashioyajotham.github.io`.
-   - Set the GitHub Repository Variable **`MONITOR_API_URL`** (e.g., `https://global-activity-monitor.fly.dev`).
-   - Visitors on `ashioyajotham.github.io/global-activity-monitor` connect directly to your live backend over REST + `/ws` WebSockets (`LIVE`), and automatically fall back to `./data/*.json` (`SNAPSHOT`) if the backend ever restarts or sleeps.
+1. **Frontend & Snapshot Fallback (GitHub Pages)**: [.github/workflows/deploy-pages.yml](.github/workflows/deploy-pages.yml) builds the frontend and refreshes static `./data/*.json` snapshots on every push to `main` and on a 20-minute schedule.
+2. **Live WebSocket Backend (Render, Fly.io, or Docker)**:
+   - **Render**: Deploy directly from [render.yaml](render.yaml) (configured for the free Docker tier with zero credit card required) and set `GEMINI_API_KEY` in the Render dashboard.
+   - **Fly.io / Docker**: Deploy using [Dockerfile](Dockerfile) and [fly.toml](fly.toml) with a persistent volume mounted at `/data`.
+3. **Connecting Frontend to Backend**: Set the GitHub repository variable `MONITOR_API_URL` to your live backend URL (and `CORS_ORIGINS` on the backend to your GitHub Pages origin). Visitors connect in real time over REST and `/ws` WebSockets (`LIVE · WS`), and transparently fall back to the static snapshot (`SNAPSHOT`) if the backend is sleeping or restarting — automatically promoting back to `LIVE · WS` once the socket connects.
 
 ---
 
-## Scripts
+## Scripts & Testing
 
-- `npm test` — Run unit, OSINT classification, geospatial polygon/gazetteer, semantic embedding, storage, and static-build tests.
-- `npm run build:gazetteer` — Rebuild offline `data/cities.json` (GeoNames `cities15000`) and `data/world-110m.json` / `public/world-110m.json`.
-- `npm run build:static` — Generate static Dual-Mode `dist/` bundle (`--dry-run` for offline test build).
-- `npm run cleanup` — Prune snapshots and unreferenced articles older than 30 days.
+- `npm test` — Runs the full unit and integration suite (classification, corroboration, geospatial resolution, semantic clustering, adaptive polling, SQLite migrations, and HTTP API).
+- `npm run build:static` — Generates the static Dual-Mode `dist/` bundle (supports `--dry-run` for offline verification).
+- `npm run build:gazetteer` — Recompiles `data/cities.json` and `data/world-110m.json` / `public/world-110m.json`.
+- `npm run cleanup` — Prunes snapshots and unreferenced articles older than 30 days.
 
 ---
 
