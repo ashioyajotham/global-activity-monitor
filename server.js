@@ -244,10 +244,29 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
         discovering = (async () => {
             try {
                 if (!newsFetchedAt || Date.parse(now()) - Date.parse(newsFetchedAt) >= 5 * 60000) await refreshNews();
-                const [gdelt, crisis] = await Promise.all([
-                    fetchGdeltImpl(),
-                    fetchCrisisImpl().catch(err => ({ events: [], sources: [{ id: 'crisis:all', status: 'failed', error: describeFetchError(err) }] })),
-                ]);
+                const gdeltPromise = fetchGdeltImpl();
+                const crisisPromise = fetchCrisisImpl().catch(err => ({ events: [], sources: [{ id: 'crisis:all', status: 'failed', error: describeFetchError(err) }] }));
+                const crisis = await crisisPromise;
+
+                // Fast-boot path on empty/ephemeral cold starts (e.g. Render Free wake-up):
+                // Publish deterministic RSS + Crisis Agencies in ~2s so clients get LIVE · WS immediately
+                // instead of sitting in `bootstrap` for 3-5 minutes while GDELT + cold-boot Gemini finish.
+                if (!latest.recordedAt && (news.length || (crisis.events || []).length)) {
+                    const fastTs = now();
+                    const fastRaw = [...(crisis.events || []), ...news];
+                    const fastResult = runPipeline(fastRaw, { now: fastTs });
+                    if (fastResult.situations.length) {
+                        const fastSources = [
+                            ...(crisis.sources || []),
+                            { id: 'rss', status: newsHealth.status === 'ok' ? 'ok' : newsHealth.status, ...newsHealth },
+                        ];
+                        latest = { situations: fastResult.situations, health: { status: 'ok', sources: fastSources }, recordedAt: fastTs };
+                        broadcast({ type: 'activities_update', ...envelope() });
+                        broadcast({ type: 'news_update', items: filteredNews(), replace: true, health: newsHealth, lastFetch: newsFetchedAt });
+                    }
+                }
+
+                const gdelt = await gdeltPromise;
                 const timestamp = now();
                 const sources = [
                     ...(crisis.sources || []),
