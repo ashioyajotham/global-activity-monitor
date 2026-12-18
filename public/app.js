@@ -375,11 +375,14 @@
     let label = 'CONNECTING';
     let dotClass = '';
     if (useStaticSnapshot) {
-      label = `SNAPSHOT · ${relativeTime(env?.lastFetch)}`;
+      label = wsConnected ? 'SNAPSHOT · SYNCING' : `SNAPSHOT · ${relativeTime(env?.lastFetch)}`;
       dotClass = 'snapshot';
     } else if (src === 'live') {
       label = wsConnected ? 'LIVE · WS' : 'LIVE · POLL';
       dotClass = '';
+    } else if (src === 'bootstrap') {
+      label = 'WARMING UP';
+      dotClass = 'partial';
     } else if (src === 'stale' || src === 'partial') {
       label = `${src.toUpperCase()} · ${relativeTime(env?.lastFetch)}`;
       dotClass = src;
@@ -881,8 +884,23 @@
   }
 
   // ── Data Loading & Dual-Mode Cold-Start Recovery ──────────────────────────
-  function applyActivitiesPayload(data) {
+  function applyActivitiesPayload(data, { fromSnapshot = false } = {}) {
     if (!data || !Array.isArray(data.activities)) return;
+    // Never wipe a populated snapshot with an empty cold-boot `bootstrap` payload while Render warms up!
+    if (!fromSnapshot && data.source === 'bootstrap' && data.activities.length === 0) {
+      if (state.activities.length > 0) {
+        renderTopBar();
+        return;
+      }
+      if (IS_GITHUB_PAGES) {
+        useStaticSnapshot = true;
+        hydrateSnapshotFallback();
+        return;
+      }
+    }
+    if (!fromSnapshot && CONFIGURED_API && data.activities.length > 0) {
+      useStaticSnapshot = false;
+    }
     state.envelope = data;
     state.activities = data.activities;
     if (state.selectedId && !state.activities.some(a => a.id === state.selectedId)) {
@@ -893,27 +911,57 @@
 
   function applyNewsPayload(items) {
     if (!Array.isArray(items)) return;
+    if (items.length === 0 && state.news.length > 0 && useStaticSnapshot) return;
     state.news = items;
     renderWire();
+  }
+
+  async function fetchJsonWithTimeout(url, timeoutMs = 4500) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function hydrateSnapshotFallback() {
+    const [actData, newsData, escData] = await Promise.all([
+      fetchJsonWithTimeout('./data/activities.json', 8000),
+      fetchJsonWithTimeout('./data/news.json', 8000),
+      fetchJsonWithTimeout('./data/escalations.json', 8000),
+    ]);
+    if (actData) applyActivitiesPayload(actData, { fromSnapshot: true });
+    if (newsData) applyNewsPayload(newsData.news || newsData.items || []);
+    if (escData && Array.isArray(escData.escalations)) {
+      state.escalations = escData.escalations;
+      renderTopBar();
+    }
   }
 
   async function fetchWithFallback(endpoint) {
     const primary = apiUrl(endpoint);
     if (!primary) return null;
-    try {
-      const res = await fetch(primary);
-      if (res.ok) return await res.json();
-    } catch { /* fall through */ }
+    const timeoutMs = (!useStaticSnapshot && IS_GITHUB_PAGES) ? 4500 : 12000;
+    const data = await fetchJsonWithTimeout(primary, timeoutMs);
+    if (data) {
+      // If Render just woke up in empty `bootstrap` state, serve instant Pages snapshot while WS waits for live data
+      if (!useStaticSnapshot && IS_GITHUB_PAGES && endpoint === '/api/activities' && data.source === 'bootstrap' && !(data.activities || []).length) {
+        useStaticSnapshot = true;
+        return await fetchJsonWithTimeout('./data/activities.json', 8000);
+      }
+      return data;
+    }
 
     if (!useStaticSnapshot && IS_GITHUB_PAGES) {
       useStaticSnapshot = true;
       const fallback = apiUrl(endpoint);
-      if (fallback) {
-        try {
-          const res = await fetch(fallback);
-          if (res.ok) return await res.json();
-        } catch { /* ignore */ }
-      }
+      if (fallback) return await fetchJsonWithTimeout(fallback, 8000);
     }
     return null;
   }
@@ -924,7 +972,7 @@
       fetchWithFallback('/api/news'),
       fetchWithFallback('/api/escalations'),
     ]);
-    if (actData) applyActivitiesPayload(actData);
+    if (actData) applyActivitiesPayload(actData, { fromSnapshot: useStaticSnapshot });
     if (newsData) applyNewsPayload(newsData.news || newsData.items || []);
     if (escData) {
       state.escalations = escData.escalations || [];
@@ -944,17 +992,15 @@
     ws.onopen = () => {
       wsConnected = true;
       wsRetryMs = 3000;
-      if (CONFIGURED_API) useStaticSnapshot = false; // Cold-start recovery from Fly auto-wake!
       renderTopBar();
     };
 
     ws.onmessage = event => {
       try {
         const msg = JSON.parse(event.data);
-        if (CONFIGURED_API) useStaticSnapshot = false;
         if (msg.type === 'init') {
           applyActivitiesPayload(msg);
-          if (Array.isArray(msg.news)) applyNewsPayload(msg.news);
+          if (Array.isArray(msg.news) && msg.news.length) applyNewsPayload(msg.news);
         } else if (msg.type === 'activities_update') {
           applyActivitiesPayload(msg);
         } else if (msg.type === 'news_update') {
