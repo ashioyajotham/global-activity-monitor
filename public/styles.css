@@ -1068,3 +1068,16 @@ a { color: inherit; text-decoration: none; }
 }
 #forecastDialog ul { padding-left: 18px; font-size: 13px; }
 #forecastDialog a { color: var(--snap); }
+
+.story-controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--text-2); font: 11px var(--font-mono); }
+.story-controls select { background: var(--bg-card); color: var(--text-1); border: 1px solid var(--border-strong); padding: 4px 7px; border-radius: 4px; font: inherit; }
+.story-children { background: var(--bg-panel); border-bottom: 1px solid var(--border-strong); }
+.story-children summary { cursor: pointer; font: 11px var(--font-mono); padding: 8px 14px; color: var(--snap); }
+.story-panel { padding: 10px; border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text-2); font: 12px/1.55 var(--font-sans); }
+.story-panel > strong { color: var(--text-1); }
+.story-panel .link-action { margin-top: 8px; }
+.story-step { display: block; width: 100%; padding: 9px 12px; background: transparent; border: 0; border-left: 2px solid var(--border-strong); text-align: left; cursor: pointer; color: var(--text-2); font: 12px/1.45 var(--font-sans); overflow-wrap: anywhere; }
+.story-step[aria-pressed="true"], .story-step:hover { background: var(--bg-hover); border-color: var(--snap); }
+.story-step strong, .story-step span { display: block; }
+.story-step strong { color: var(--text-1); }
+.story-step span { color: var(--snap); font: 10px/1.6 var(--font-mono); }

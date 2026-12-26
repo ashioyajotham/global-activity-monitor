@@ -1,0 +1,22 @@
+[
+  ["cu-us", "Geopolitical Tension", "CU", "Cuba", "US to review potential military action against Cuba"],
+  ["cu-us", "Geopolitical Tension", "CU", "Cuba", "US imposes sanctions on Cuba"],
+  ["cu-us", "Military Operations", "CU", "Coast of Cuba", "US Navy warships spotted off the coast of Cuba"],
+  ["cu-flood", "Disaster", "CU", "Cuba", "Floods damage homes in Cuba"],
+  ["cu-drugs", "Military Operations", "CU", "Cuba", "US Coast Guard intercepts drug boat off Cuba"],
+  ["cu-tariffs", "Policy", "CU", "Cuba", "US increases trade tariffs on Cuba"],
+  ["cu-ca", "Geopolitical Tension", "CU", "Cuba", "Canada imposes sanctions on Cuba"],
+  ["ps-il", "Armed Conflict", "PS", "Gaza City", "Israeli airstrikes hit Gaza City"],
+  ["ps-il", "Armed Conflict", "PS", "Rafah", "Israeli airstrikes hit Rafah"],
+  ["ps-il", "Diplomacy", "PS", "Gaza", "Israel resumes ceasefire talks with Palestinian officials"],
+  ["ps-storm", "Disaster", "PS", "Gaza City", "Storm displaces residents in Gaza City"],
+  ["ke-flood", "Disaster", "KE", "Budalangi", "Floods force evacuations in western Kenya"],
+  ["ke-protest", "Civil Unrest", "KE", "Nairobi", "Protesters block roads in Nairobi"],
+  ["ke-border", "Terrorism & Insurgency", "KE", "Mandera", "Militant attack reported in Mandera"],
+  ["ua-ru", "Armed Conflict", "UA", "Kyiv", "Russian missiles strike Kyiv"],
+  ["ua-ru", "Armed Conflict", "UA", "Kharkiv", "Russian shelling hits Kharkiv"],
+  ["ua-ru", "Diplomacy", "UA", "Ukraine", "Russia and Ukraine begin peace talks"],
+  ["ua-unrelated", "Military Operations", "UA", "Ukraine", "Russia and Ukraine hold joint exercises"],
+  ["unlocated", "Geopolitical Tension", null, null, "Government warns of new sanctions"],
+  ["us-jp", "Diplomacy", "JP", "Japan", "Japan and US sign defense pact"]
+]

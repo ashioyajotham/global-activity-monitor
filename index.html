@@ -73,6 +73,14 @@
       <!-- ZONE 2: Docked Left Situation Feed (Defaults to ALL) -->
       <aside class="situation-rail" id="situationRail" aria-label="Active situations">
         <div class="rail-controls">
+          <div class="story-controls">
+            <select id="storyMode" aria-label="Group situations">
+              <option value="story">Storylines</option>
+              <option value="country">Countries</option>
+              <option value="incident">Incidents</option>
+            </select>
+            <span id="storyCount"></span>
+          </div>
           <div id="evidenceTabs" class="segmented-tabs" role="tablist" aria-label="Verification state filter"></div>
           <div class="filter-row">
             <input id="searchInput" type="search" class="search-input" placeholder="Search theater, actor… (/)" autocomplete="off" />

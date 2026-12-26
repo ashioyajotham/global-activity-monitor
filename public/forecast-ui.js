@@ -13,7 +13,7 @@
   const rows = () => Object.keys(localStorage).filter(k => k.startsWith(prefix)).map(k => read(k.slice(prefix.length)));
   const save = row => localStorage.setItem(prefix + row.id, JSON.stringify(row));
   const button = (action, title) => `<button type="button" class="icon-pill" data-fc="${action}">${title}</button>`;
-  let context = null;
+  let context = null, storyFilter = null;
   function attempt(fn) {
     message.textContent = '';
     try { fn(); } catch (err) {
@@ -40,6 +40,7 @@
       <h4>Resolution criteria</h4><p>${escape(r.criteria)}</p>
       ${s ? `<h4>Original dossier · ${escape(s.region)}</h4><p>${escape(s.category)} · ${escape(s.verification)} · ${escape(s.severity)}/10</p>
         <p>${escape(s.headline)}</p><p>${s.sources.length} sources at capture</p><ul>${s.sources.map(sourceItem).join('')}</ul>` : ''}
+      ${s?.storyline ? `<h4>Story at capture · ${escape(s.storyline.label)}</h4><ul>${s.storyline.developments.map(d => `<li>${escape(d.category)} · ${escape(d.headline)}</li>`).join('')}</ul>` : ''}
       ${r.resolution ? `<h4>Decision · ${escape(date(r.resolution.at))}</h4><p>${escape(r.resolution.evidence)}</p>` : ''}`;
   }
   function card(r, at) {
@@ -52,18 +53,19 @@
       <details><summary>Criteria and evidence</summary>${describe(r)}</details></article>`;
   }
   function log() {
-    const all = rows(), at = now(), stats = Forecast.summary(all, at);
+    const all = rows().filter(r => !storyFilter || r.snapshot?.storyline?.id === storyFilter.id), at = now(), stats = Forecast.summary(all, at);
     const order = { due: 0, open: 1, yes: 2, no: 2, void: 2 };
     all.sort((a,b) => order[Forecast.status(a,at)] - order[Forecast.status(b,at)] || a.deadline.localeCompare(b.deadline));
-    show(`<div class="fc-stats">${[['Open',stats.open],['Due',stats.due],['Scored',stats.n],['Mean Brier',stats.brier?.toFixed(3) ?? '—']]
+    show(`${storyFilter ? `<div class="fc-row"><b>${escape(storyFilter.label)}</b>${button('all','All forecasts')}</div>` : ''}<div class="fc-stats">${[['Open',stats.open],['Due',stats.due],['Scored',stats.n],['Mean Brier',stats.brier?.toFixed(3) ?? '—']]
       .map(([k,v]) => `<div>${k}<strong>${v}</strong></div>`).join('')}</div>
       <p>Lower Brier is better. Only resolved Yes and No count. Voided · ${stats.void}</p>
-      <div class="fc-row">${button('new','New forecast')}${all.length ? button('export','Export JSON') : ''}</div>
-      ${all.map(r => card(r,at)).join('') || '<p>Start from a dossier to capture its sources, or enter a standalone question.</p>'}`);
+      <div class="fc-row">${storyFilter ? '' : button('new','New forecast')}${all.length ? button('export','Export JSON') : ''}</div>
+      ${all.map(r => card(r,at)).join('') || (storyFilter ? '<p>No linked forecasts. Create one from a dossier in this storyline.</p>' : '<p>Start from a dossier to capture its sources, or enter a standalone question.</p>')}`);
   }
   function compose() {
     show(`<form id="fc-create">
       ${context ? `<div class="fc-card"><b>${escape(context.region)} · ${escape(context.category)}</b><p>${escape(context.headline)}</p></div>` : ''}
+      ${context?.storyline ? `<p>Linked to ${escape(context.storyline.label)} · ${context.storyline.developments.length} developments</p>` : ''}
       <label>Yes or no question<input name="question" required maxlength="300" placeholder="Will the government formally adopt the policy?"></label>
       <div class="fc-fields"><label>Probability of Yes (%)<input name="probability" type="number" required min="0" max="100" step="1" placeholder="0–100"></label>
       <label>Deadline · ${escape(Intl.DateTimeFormat().resolvedOptions().timeZone)}<input name="deadline" type="datetime-local" required></label></div>
@@ -85,6 +87,7 @@
       <div class="fc-row">${button('log','Cancel')}<button class="icon-pill fc-primary">Save outcome</button></div></form>`);
   }
   function open(snapshot) {
+    storyFilter = null;
     context = snapshot;
     dialog.showModal();
     attempt(snapshot ? compose : log);
@@ -95,12 +98,13 @@
   dialog.addEventListener('keydown', e => e.stopPropagation());
   body.addEventListener('click', e => attempt(() => {
     const action = e.target.closest('[data-fc]')?.dataset.fc;
+    if (action === 'all') { storyFilter = null; log(); }
     if (action === 'log') log();
     if (action === 'new') { context = null; compose(); }
     if (action?.startsWith('resolve-')) resolution(action.slice(8));
     if (action === 'export') {
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([JSON.stringify(rows(), null, 2)], { type: 'application/json' }));
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(rows().filter(r => !storyFilter || r.snapshot?.storyline?.id === storyFilter.id), null, 2)], { type: 'application/json' }));
       a.download = 'gam-forecasts.json';
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -117,5 +121,10 @@
       log();
     });
   });
+  window.openStoryForecasts = story => {
+    storyFilter = story;
+    dialog.showModal();
+    attempt(log);
+  };
   window.openForecast = open;
 })();

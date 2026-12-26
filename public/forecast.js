@@ -52,9 +52,15 @@ const Forecast = (() => {
     return { ...counts, n, brier: n ? total / n : null };
   }
 
-  function snapshot(act, scanAt) {
+  function snapshot(act, scanAt, related = []) {
     if (!act) return null;
-    return { id: act.id, region: act.region, category: act.type, headline: act.headline,
+    const story = act.storyline;
+    const storyline = story ? { id: story.id, label: story.label, type: story.type,
+      developments: related.filter(a => a.storyline?.id === story.id).map(a => ({
+        id: a.id, region: a.region, headline: a.headline, category: a.type,
+        verification: a.evidenceState, at: a.newestEvidenceAt, articleIds: a.articleIds,
+      })) } : null;
+    return { storyline, id: act.id, region: act.region, category: act.type, headline: act.headline,
       scanAt, version: act.pipelineVersion, severity: act.score, verification: act.evidenceState,
       event: act.event, sources: (act.topArticles || []).map(a => ({
         id: a.id, title: a.title, url: a.url, publishedAt: a.publishedAt,
