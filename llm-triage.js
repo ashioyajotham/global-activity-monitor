@@ -252,6 +252,7 @@ async function triageRawItems(rawItems, { db, normalizeArticle, fetchImpl = fetc
 }
 
 module.exports = {
+    categories: [...ALLOWED_CATEGORIES],
     getConfig,
     isEnabled,
     buildPrompt,

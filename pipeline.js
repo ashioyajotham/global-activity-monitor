@@ -306,7 +306,7 @@ const patterns = {
     nonConflictIncident: /\b(shark|bear|dog|crocodile|alligator|animal|wildlife)\s+attacks?\b|\b(heart|panic|asthma|anxiety)\s+attacks?\b|\b(cyber\s?attacks?|ransomware|ddos|data breach|malware)\b|\b(subway|knife|stabbing|machete)\s+attacks?\b|\b(online abuser|defamation|bus .* veers off road|traffic accident|car (?:accident|crash|drives? off)|drives? off lookout)\b/i,
     metaphorDisaster: /\b(blue|red|political|electoral|media|cultural|economic)\s+(tsunami|earthquake|wildfire|flood)\b|\b(tsunami|flood)\s+of\b/i,
     historical: /\b(anniversary|commemorat\w*|on this day|in (?:19\d\d|20[01]\d)|over a 20[012]\d|history of|historical|decades ago|last month|last year|months ago|years ago|exclusive look .* following|ww2|world war ii)\b/i,
-    hypotheticalHeadline: /\b(would be open to|open to attack|backs? joint .* attack|what happens if|could .* explode in space)\b/i,
+    hypotheticalHeadline: /\b(would be open to|open to attack|backs? joint .* attack|what (?:happens )?if|could .* explode in space)\b/i,
     tensionHeadline: /\b(accuses?|accused|blames?|blamed|warns?|warned|condemns?|condemned|denounces?|summons?|summoned|expels?|expelled|sanctions?|embargo|retaliat\w*|spy agency|espionage|sabotage)\b/i,
     diplomaticHeadline: /\b(strengthen cooperation|boost ties|restore diplomatic ties|diplomatic ties|peace talks|ceasefire talks|sign(?:s|ed)? .* treaty|bilateral talks)\b/i,
     insurgencyContext: /\b(militants?|insurgents?|extremists?|terrorists?|jihadists?|bandits?|gunmen|car bomb|suicide bomb\w*|roadside bomb|ied|hostages?|kidnap\w*|abduct\w*|ambush\w*|mine (?:camp )?attack|attack on .* mine|villages? attacked|attacks? in .* (?:plateau|villages?|communities)|boko haram|al[- ]shabaab|isis|isil|islamic state|bla|baloch liberation)\b/i,
@@ -346,7 +346,7 @@ const RULES = [
     ['Military Operations', 2.5, /\b(troops deployed|military deployment|military operation|missile test|nuclear weapon|uranium enrichment|warships?|naval defenses?|suspicious package .* barracks)\b/i],
     ['Civil Unrest', 2, /\b(protests?|protesters|demonstrations?|general strike|cracks? down|cracking down|block roads?|delay return to civilian rule)\b/i],
     ['Geopolitical Tension', 2.8, /\b(sanctions?|embargo|summons? .* ambassador|expels? .* diplomat|spy agency|espionage|sabotage|hybrid attacks?)\b/i],
-    ['Diplomacy', 2, /\b(ceasefire|peace talks|diplomatic|treaty|ambassadors?|strengthen cooperation|restore .* ties)\b/i],
+    ['Diplomacy', 2, /\b(ceasefire|peace talks|diplomatic|treaty|(?:appoints?|recalls?|names?) (?:a |new )?ambassadors?|strengthen cooperation|restore .* ties)\b/i],
 ];
 
 const WORD_NUMBERS = {
@@ -443,7 +443,7 @@ function classify(article) {
         return { ...result, reasons: ['historical-hypothetical-or-opinion'] };
     }
 
-    const negated = /\b(no|not|without|denied|denies|averted|false)\b[^.!?]{0,55}\b(casualties|killed|attack|airstrike|bombing|shelling|invasion|massacre|famine|earthquake|emergency)\b/i.test(title)
+    const negated = /\b(no|not|without|denied|denies|averted|false)\b[^.!?]{0,55}\b(casualties|killed|attacks?|airstrikes?|bombings?|shelling|invasions?|massacres?|famine|earthquake|emergency)\b/i.test(title)
         || /\breports?\s+no\s+casualties\b/i.test(text);
     if (negated) return { ...result, reasons: ['negated-or-disputed-impact'] };
 
@@ -498,7 +498,7 @@ function classify(article) {
         return { ...result, reasons: ['violence-without-geopolitical-or-major-crisis-context'] };
     }
     if (best.category === 'Disaster' && best.score === 5 &&
-        !/\b(evacuat\w*|flee|fled|state of emergency|killed|deaths?|injured|damaged|destroyed|displaced|emergency shelters|survivors|aid|thousands|millions)\b/i.test(text)) {
+        !/\b(evacuat\w*|flee|fled|state of emergency|killed|deaths?|injured|damages|damaged|destroys|destroyed|displaced|emergency shelters|survivors|aid|thousands|millions)\b/i.test(text)) {
         return { ...result, category: 'Disaster', reasons: ['impact-not-established'] };
     }
 

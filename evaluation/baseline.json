@@ -1,0 +1,29 @@
+{
+  "commit": "d7392e5bf55300ba52a4d54ec67e521cf8bc4a7f",
+  "rules": {
+    "n": 72,
+    "tp": 33,
+    "fp": 7,
+    "fn": 3,
+    "tn": 29,
+    "precision": 0.825,
+    "recall": 0.9167,
+    "f1": 0.8684,
+    "categoryRecall": 0.9167,
+    "countryRecall": 0.875,
+    "countryTargets": 32
+  },
+  "errors": [
+    "v1-019",
+    "v1-020",
+    "v1-021",
+    "v1-027",
+    "v1-043",
+    "v1-049",
+    "v1-055",
+    "v1-056",
+    "v1-061",
+    "v1-062",
+    "v1-069"
+  ]
+}
