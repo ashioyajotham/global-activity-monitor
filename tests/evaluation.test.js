@@ -24,7 +24,7 @@ test('development suite preserves precision, recall and original P0 cases', () =
 
 test('only usable recorded triage enters a same-input comparison', () => {
     const recorded = { relevant: true, category: 'Policy', evidenceQuote: 'bans exports', score: 2, model: 'fixture' };
-    const missed = cases.find(r => r.id === 'v1-027');
+    const missed = { id: 'paired', article: { title: 'Kenya bans exports' }, expected: { category: 'Policy' } };
     const result = evaluate([{ ...missed, recorded }, { ...cases[0], recorded }, cases[1]]);
     assert.equal(result.rules.n, 3);
     assert.equal(result.paired.fixture.rules.n, 1);

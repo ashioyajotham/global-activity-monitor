@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const { parseArgs } = require('node:util');
 const { VERSION, normalizeArticle, classify } = require('../pipeline');
 const { categories } = require('../llm-triage');
+const { fields } = require('../event-record');
 const { grounded } = require('../event-evidence');
 const epoch = '2026-12-26T12:00:00Z';
 const read = path => JSON.parse(fs.readFileSync(path, 'utf8'));
@@ -13,7 +14,7 @@ function predict(article, triage) {
     const a = normalizeArticle({ ...article, _triage: triage }, epoch);
     const c = classify(a);
     return { category: c.relevance === 'relevant' ? c.category : null,
-        country: a.location?.country || null, score: c.score, engine: c.engine, reasons: c.reasons };
+        country: a.location?.country || null, score: c.score, event: c.event, engine: c.engine, reasons: c.reasons };
 }
 
 function metrics(rows, path = 'rules') {
@@ -32,6 +33,20 @@ function metrics(rows, path = 'rules') {
     return { n: rows.length, tp, fp, fn, tn, precision: ratio(tp, tp + fp), recall: ratio(tp, tp + fn),
         f1: ratio(2 * tp, 2 * tp + fp + fn), categoryRecall: ratio(matched, tp + fn),
         countryRecall: ratio(located, targets), countryTargets: targets };
+}
+
+function eventMetrics(rows, path = 'rules') {
+    const results = {};
+    for (const row of rows) {
+        for (const [field, label] of Object.entries(row.expected.event || {})) {
+            if (!Object.hasOwn(fields, field) || !fields[field].includes(label)) throw Error('Invalid field label: ' + row.id);
+            const counts = results[field] ||= { n: 0, correct: 0, errors: [] };
+            counts.n++;
+            if (row[path].event[field] === label) counts.correct++;
+            else counts.errors.push(row.id);
+        }
+    }
+    return results;
 }
 
 function evaluate(cases) {
@@ -57,10 +72,10 @@ function evaluate(cases) {
     if (!rows.length) throw Error('No adjudicated cases');
     const groups = Object.groupBy(rows, r => r.slice);
     const paired = Object.groupBy(rows.filter(r => r.hybrid), r => r.model);
-    return { version: VERSION, pending: cases.length - rows.length, rules: metrics(rows),
+    return { version: VERSION, pending: cases.length - rows.length, rules: metrics(rows), events: eventMetrics(rows),
         slices: Object.fromEntries(Object.entries(groups).map(([k, group]) => [k, metrics(group)])),
         paired: Object.fromEntries(Object.entries(paired).map(([k, group]) =>
-            [k, { rules: metrics(group), hybrid: metrics(group, 'hybrid') }])), rows };
+            [k, { rules: metrics(group), hybrid: metrics(group, 'hybrid'), rulesEvents: eventMetrics(group), hybridEvents: eventMetrics(group, 'hybrid') }])), rows };
 }
 
 function reviews(flags) {
@@ -110,9 +125,10 @@ if (require.main === module) {
         else {
             console.log(VERSION, '· keyless ·', result.pending, 'pending');
             console.table({ overall: result.rules, ...result.slices });
+            if (Object.keys(result.events).length) console.table(result.events);
             for (const [model, pair] of Object.entries(result.paired)) {
                 console.log('Recorded decisions ·', model);
-                console.table(pair);
+                console.table({ rules: pair.rules, hybrid: pair.hybrid });
             }
             for (const r of result.rows) {
                 if (r.rules.category !== r.expected.category || (r.expected.country && r.rules.country !== r.expected.country))
