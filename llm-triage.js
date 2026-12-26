@@ -168,6 +168,11 @@ async function callGeminiBatch(batch, config, fetchImpl = fetch) {
  */
 async function triageRawItems(rawItems, { db, normalizeArticle, fetchImpl = fetch, now = () => new Date().toISOString() } = {}) {
     const config = getConfig();
+    // RSS objects survive across scans. Never reuse a decision from an earlier key or model.
+    for (const raw of rawItems) {
+        delete raw._triage;
+        raw._route = config.apiKey ? 'not eligible' : 'keyless';
+    }
     if (!config.apiKey) return { enabled: false, model: config.model, cached: 0, triaged: 0, errors: 0 };
 
     const timestamp = now();
@@ -184,19 +189,21 @@ async function triageRawItems(rawItems, { db, normalizeArticle, fetchImpl = fetc
     const obviousNoiseUrl = /\/(sport|sports|football|soccer|entertainment|culture|lifestyle|arts|travel|food|film|music|autos)\//i;
 
     for (const raw of rawItems) {
-        if (raw._authoritative || raw._isGdelt) continue;
+        if (raw._authoritative || raw._isGdelt) { raw._route = 'structured or geo feed'; continue; }
         const normalized = normalizeArticle(raw, timestamp);
         if (!normalized.title || !/^(english|en)$/i.test(normalized.language)) continue;
-        if (obviousNoiseUrl.test(normalized.url || '')) continue;
+        if (obviousNoiseUrl.test(normalized.url || '')) { raw._route = 'section excluded'; continue; }
         if (normalized.publishedAt && Number.isFinite(nowMs) && (nowMs - Date.parse(normalized.publishedAt)) > maxAgeMs) continue;
         if (itemById.has(normalized.id)) continue;
         itemById.set(normalized.id, raw);
 
         const hit = db.getCachedTriage(normalized.id, config.model);
         if (hit && grounded(hit, normalized)) {
+            raw._route = 'cache';
             raw._triage = { ...hit, model: config.model };
             cached++;
         } else {
+            raw._route = 'budget exhausted';
             toTriage.push(normalized);
         }
     }
@@ -221,13 +228,16 @@ async function triageRawItems(rawItems, { db, normalizeArticle, fetchImpl = fetc
                 const results = await callGeminiBatch(batch, config, fetchImpl);
                 budget.calls++;
                 db.setState('llmTriageBudget', budget);
+                for (const a of batch) itemById.get(a.id)._route = 'missing or invalid response';
                 for (const entry of results) {
                     db.setCachedTriage(entry.id, config.model, entry, timestamp);
                     const raw = itemById.get(entry.id);
+                    raw._route = 'fresh';
                     if (raw) raw._triage = { ...entry, model: config.model };
                     triaged++;
                 }
             } catch (err) {
+                for (const a of batch) itemById.get(a.id)._route = 'request failed';
                 errors++;
                 console.warn(`[llm-triage] Batch failed (falling back to rules): ${err.message}`);
                 if ([400, 401, 403, 404, 429].includes(err.httpStatus)) aborted = true;
@@ -235,6 +245,9 @@ async function triageRawItems(rawItems, { db, normalizeArticle, fetchImpl = fetc
         }));
     }
 
+    if (aborted) for (const raw of itemById.values()) {
+        if (raw._route === 'budget exhausted') raw._route = 'requests stopped';
+    }
     return { enabled: true, model: config.model, cached, triaged, errors, callsToday: budget.calls, dailyBudget: config.dailyBudget };
 }
 

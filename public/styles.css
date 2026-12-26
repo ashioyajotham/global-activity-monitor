@@ -969,3 +969,28 @@ a { color: inherit; text-decoration: none; }
   }
   .mobile-tab.active { color: var(--text-1); border-top-color: var(--accent); background: var(--bg-card); }
 }
+
+#telemetryPopover { width: min(340px, 92vw); max-height: 76vh; overflow-y: auto; }
+.audit-panel {
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 10px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.audit-panel summary, .audit-panel label {
+  color: var(--text-1);
+  font: 600 11px var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: .05em;
+}
+.audit-panel summary { cursor: pointer; }
+.audit-item { padding: 12px 0; border-bottom: 1px solid var(--border-strong); margin-bottom: 10px; }
+.audit-item strong { display: block; margin: 5px 0; color: var(--text-1); }
+.audit-item blockquote { margin: 7px 0; padding-left: 8px; border-left: 2px solid var(--elev); color: var(--text-1); }
+.audit-diff { color: var(--elev); }
+.audit-panel select { width: 100%; padding: 7px; margin-top: 6px; background: var(--bg-card); color: var(--text-1); border: 1px solid var(--border-strong); }
+.audit-panel p { margin: 6px 0; }

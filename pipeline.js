@@ -216,7 +216,9 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
     }
 
     let location = null;
+    let locationSource = 'unresolved';
     if (geoNamesUpgrade) {
+        locationSource = 'GeoNames';
         location = {
             country: geoNamesUpgrade.countryCode,
             name: geoNamesUpgrade.name,
@@ -228,6 +230,7 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
         };
     } else if (candidate) {
         const useRawGeo = specific && raw._geocoded && validCoords;
+        locationSource = useRawGeo ? 'geocoder' : 'local gazetteer';
         const precision = useRawGeo
             ? 'place-candidate'
             : candidate.isMaritime
@@ -247,6 +250,7 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
     }
 
     if (authoritative && validCoords) {
+        locationSource = 'agency';
         location = {
             country: raw._structured.countryCode || candidate?.code || 'OC',
             name: raw._structured.locationName || candidate?.name || 'Unknown',
@@ -258,6 +262,7 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
         };
     } else if (triage?.relevant && triage.countryCode && Number.isFinite(triage.lat) && Number.isFinite(triage.lng)) {
         const useGeocoded = raw._geocoded && validCoords;
+        locationSource = useGeocoded ? 'geocoder' : 'Gemini place lookup';
         const isSubnational = triage.precision && triage.precision !== 'country-approximate' && triage.precision !== 'unknown';
         location = {
             country: triage.countryCode,
@@ -285,7 +290,7 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
         geoOnly: !!raw._isGdelt,
         authoritative,
         structured: authoritative ? raw._structured : null,
-        triage,
+        triage, locationSource, route: raw._route || 'local scan',
         embedding: raw.embedding || null,
         countries: allCountries.filter(c => !c.isMaritime).map(c => c.code).sort(),
         actors: extractActors(`${title} ${snippet}`),
@@ -376,14 +381,14 @@ function classify(article) {
     const title = article.title || '';
     const snippet = article.snippet || '';
     const text = `${title}. ${snippet}`;
-    const result = { relevance: 'uncertain', category: null, score: null, evidence: [], reasons: [], version: VERSION };
+    const result = { engine: 'rules', relevance: 'uncertain', category: null, score: null, evidence: [], reasons: [], version: VERSION };
 
     if (article.authoritative && article.structured) {
         const s = article.structured;
         return {
             ...result,
             relevance: 'relevant',
-            category: s.category,
+            engine: 'agency', category: s.category,
             score: s.score,
             evidence: s.evidence ? [{ text: s.evidence, matched: s.category }] : [],
             reasons: ['authoritative-agency-feed'],
@@ -404,12 +409,12 @@ function classify(article) {
     if (article.triage && !unsupportedImpact && !policyConflict) {
         const t = article.triage;
         if (!t.relevant) {
-            return { ...result, relevance: 'irrelevant', reasons: [`llm-${t.reason || 'filtered'}`], model: t.model };
+            return { ...result, engine: 'gemini', relevance: 'irrelevant', reasons: [`llm-${t.reason || 'filtered'}`], model: t.model };
         }
         return {
             ...result,
             relevance: 'relevant',
-            category: t.category,
+            engine: 'gemini', category: t.category,
             score: t.score,
             evidence: t.evidenceQuote ? [{ text: t.evidenceQuote, matched: t.category }] : [],
             reasons: ['llm-structured-triage', `llm-${t.reason || 'event'}`],
@@ -538,6 +543,7 @@ function deduplicate(raw, now) {
             ...preferred,
             publishedAt: old.publishedAt || article.publishedAt,
             triage: old.triage || article.triage,
+            route: old.triage ? old.route : article.triage ? article.route : preferred.route,
             provenance: [...new Set([...old.provenance, ...article.provenance])],
             retrievalThemes: [...new Set([...old.retrievalThemes, ...article.retrievalThemes])],
         });
@@ -912,6 +918,7 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
                 );
                 return {
                     id: a.id, title: a.title, snippet, url: a.url, source: a.publisher, publishedAt: a.publishedAt,
+                    audit: a.audit,
                     classification: { ...a.classification, evidence: dedupedEvidence }, provenance: a.provenance,
                 };
             }),
@@ -975,13 +982,41 @@ function rankNews(items, situations = [], now = new Date().toISOString(), { tria
     return ranked.sort((a, b) => b.priority - a.priority || Date.parse(b.pubDate || 0) - Date.parse(a.pubDate || 0));
 }
 
+// Compare category and relevance on the same normalized text. No extra inference.
+function auditArticle(a, totals) {
+    const c = a.classification;
+    const { engine } = c;
+    const agency = engine === 'agency';
+    totals[engine]++;
+    totals[c.relevance]++;
+    if (c.relevance === 'relevant' && !a.location) totals.unlocated++;
+    const route = agency ? 'structured feed' : a.triage && engine === 'rules' ? 'local safeguard' : a.route;
+    const failures = ['budget exhausted', 'missing or invalid response', 'request failed', 'requests stopped'];
+    if (failures.includes(route)) totals.fallbacks++;
+    totals.routes[route] = (totals.routes[route] || 0) + 1;
+    const audit = { engine, route, locationSource: a.locationSource,
+        precision: a.location?.precision || 'unknown', place: a.location?.name || null };
+    if (a.triage && !agency) {
+        audit.modelRoute = a.route;
+        const local = classify({ ...a, triage: null });
+        audit.rules = local.relevance === 'relevant' ? local.category : local.relevance;
+        audit.gemini = a.triage.relevant ? a.triage.category : 'irrelevant';
+        totals.compared++;
+        if (audit.rules !== audit.gemini) totals.disagreements++;
+    }
+    return audit;
+}
+
 function runPipeline(raw, { previous = [], now = new Date().toISOString(), history = {}, countryBaselines = null, embeddingsById = null } = {}) {
     const articles = deduplicate(raw, now);
+    const audit = { total: articles.length, rules: 0, gemini: 0, agency: 0, compared: 0,
+        disagreements: 0, relevant: 0, irrelevant: 0, uncertain: 0, unlocated: 0, fallbacks: 0, routes: {} };
     articles.forEach(a => {
         a.classification = classify(a);
+        a.audit = auditArticle(a, audit);
         if (!a.embedding && embeddingsById?.has(a.id)) a.embedding = embeddingsById.get(a.id);
     });
-    return { articles, situations: buildSituations(articles, previous, now, { history, countryBaselines }), pipelineVersion: VERSION };
+    return { audit, articles, situations: buildSituations(articles, previous, now, { history, countryBaselines }), pipelineVersion: VERSION };
 }
 
 function advanceAlerts(situations, state = {}, { successful = true, now = new Date().toISOString() } = {}) {

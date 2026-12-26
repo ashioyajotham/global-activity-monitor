@@ -49,6 +49,16 @@ Global Activity Monitor turns high-volume international news and physical disast
 
 ---
 
+## Reviewing a scan
+
+Open **System Telemetry** from the connection badge. The live API and static snapshots expose the same scan counters under `health.audit` in activities and `audit` in the health response.
+
+- Engine shares cover unique normalized articles before grouping, including rejected items. Agency records have a separate count. Planned keyless operation, early local scans and skipped sections do not count as failed inference.
+- Fallbacks count articles affected by a failed or stopped request, exhausted budget or missing/invalid response. UTC call counters reflect successful batches recorded by this deployment. They do not estimate charges or tokens.
+- Disagreement compares the rules and Gemini relevance/category decisions for articles with usable model results, including cache hits. It does not measure accuracy. This comparison needs no extra API calls.
+- Open **Classification audit** in a dossier to see each source's decision, evidence, location origin and precision. A country approximation does not identify an incident site.
+- Private review stores one flag per situation in this browser's local storage. Other users and scripts on the same browser profile and web origin may access it. Export flags as JSON before clearing browser data. Select **No flag** to remove a review. Flags never change public scores or train a model automatically.
+
 ## Project Structure
 
 | Path | Role |

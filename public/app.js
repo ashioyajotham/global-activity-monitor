@@ -413,6 +413,7 @@
       <dt>Crisis Agencies</dt><dd>${escapeHtml(crisisStr)}</dd>
       <dt>GDELT GKG</dt><dd>${escapeHtml(gdeltStr)}</dd>
       <dt>Classifier</dt><dd>${escapeHtml(classifierStr)}</dd>
+      ${auditTelemetry(env?.health?.audit, triage)}
       <dt>Situations</dt><dd>${state.activities.length} active</dd>
     `;
 
@@ -685,6 +686,98 @@
     renderWire();
   }
 
+  function auditTelemetry(a, triage) {
+    if (!a) return '';
+    const ratio = (n, total) => total ? `${n}/${total} · ${Math.round(100 * n / total)}%` : '—';
+    const row = (k, v) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`;
+    const rows = [
+      row('Unique articles', a.total),
+      row('Rules', ratio(a.rules, a.total)),
+      row('Gemini', ratio(a.gemini, a.total)),
+      row('Agency', a.agency),
+      row('Relevant / uncertain', `${a.relevant} / ${a.uncertain}`),
+      row('Excluded', a.irrelevant),
+      row('Relevant without pin', a.unlocated),
+      row('Disagreements', ratio(a.disagreements, a.compared)),
+      row('Fallbacks', a.fallbacks),
+    ];
+    for (const [route, count] of Object.entries(a.routes || {})) rows.push(row(route, count));
+    if (triage.enabled) {
+      rows.push(row('Cache hits / fresh', `${triage.cached ?? 0} / ${triage.triaged ?? 0}`));
+      for (const [name, stats] of [['Triage', triage], ['Embedding', triage.embeddings]]) {
+        if (stats?.callsToday == null) continue;
+        rows.push(row(name + ' calls · UTC', `${stats.callsToday} / ${stats.dailyBudget ?? '—'}`),
+          row(name + ' errors · scan', stats.errors ?? 0));
+      }
+    }
+    return rows.join('');
+  }
+
+  const feedbackPrefix = 'gam:review:v1:';
+  const reviewLabels = ['False positive', 'Wrong location', 'Wrong category', 'Severity too high', 'Duplicate', 'Missing context'];
+  function reviewPanel(act, articles) {
+    const key = feedbackPrefix + act.id;
+    let label = '';
+    try { label = JSON.parse(localStorage.getItem(key))?.label || ''; } catch {}
+    const entries = articles.map(a => {
+      const audit = a.audit;
+      if (!audit) return '';
+      const c = a.classification || {};
+      const reason = (c.reasons || []).join(' · ').replaceAll('-', ' ');
+      const quote = (act.explanation?.evidence || []).find(e => e.articleId === a.id);
+      const phrase = audit.engine === 'rules' ? quote?.matched : quote?.text;
+      return `<section class="audit-item">
+        <div class="coverage-head"><span>${escapeHtml(a.source)}</span><span>${escapeHtml(audit.engine.toUpperCase())} · ${escapeHtml(c.score ?? '—')}/10</span></div>
+        <strong>${escapeHtml(a.title)}</strong>
+        <div>${escapeHtml(c.category)} · ${escapeHtml(audit.route)}</div>
+        ${phrase ? `<blockquote>${escapeHtml(phrase)}</blockquote>` : ''}
+        <div>${escapeHtml(reason)}</div>
+        <div>Pin · ${escapeHtml([audit.place, audit.locationSource, audit.precision].filter(Boolean).join(' · '))}</div>
+        ${audit.gemini ? `<div class="${audit.rules !== audit.gemini ? 'audit-diff' : ''}">Rules · ${escapeHtml(audit.rules)}<br>Gemini (${escapeHtml(audit.modelRoute)}) · ${escapeHtml(audit.gemini)}</div>` : ''}
+      </section>`;
+    }).join('');
+    return `<details class="audit-panel" ${state.auditOpen === act.id ? 'open' : ''}>
+      <summary>Classification audit</summary>
+      ${entries || '<p>Audit unavailable for this snapshot.</p>'}
+      <label for="auditLabel">Private review</label>
+      <select id="auditLabel"><option value="">No flag</option>${reviewLabels.map(v => `<option ${v === label ? 'selected' : ''}>${v}</option>`).join('')}</select>
+      <p id="auditNote" role="status">Saved only in this browser. Choose No flag to remove.</p>
+      <button type="button" class="icon-pill" id="exportReview">Export local flags</button>
+    </details>`;
+  }
+
+  function bindReview(act) {
+    const panel = el.dossierView.querySelector('.audit-panel');
+    panel.ontoggle = () => {
+      if (panel.isConnected) state.auditOpen = panel.open ? act.id : null;
+    };
+    const note = panel.querySelector('#auditNote');
+    panel.querySelector('select').onchange = e => {
+      const label = e.target.value;
+      try {
+        const key = feedbackPrefix + act.id;
+        if (!label) localStorage.removeItem(key);
+        else localStorage.setItem(key, JSON.stringify({
+          label, id: act.id, reviewedAt: new Date().toISOString(), version: act.pipelineVersion,
+          headline: act.headline, region: act.region, score: act.score, category: act.type,
+          sources: (act.topArticles || []).map(a => ({ id: a.id, title: a.title, audit: a.audit })),
+        }));
+        note.textContent = label ? 'Saved in this browser only.' : 'Flag removed.';
+      } catch { note.textContent = 'Unable to save. Check browser storage.'; }
+    };
+    panel.querySelector('#exportReview').onclick = () => {
+      try {
+        const rows = Object.keys(localStorage).filter(k => k.startsWith(feedbackPrefix)).map(k => JSON.parse(localStorage.getItem(k)));
+        if (!rows.length) { note.textContent = 'No flags saved yet.'; return; }
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' }));
+        link.download = 'gam-reviews.json';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      } catch { note.textContent = 'Unable to export browser storage.'; }
+    };
+  }
+
   function renderDossier() {
     const act = state.activities.find(a => a.id === state.selectedId);
     if (!act) {
@@ -753,6 +846,7 @@
           </dl>
         </div>
 
+        ${reviewPanel(act, articles)}
         <div id="dossierTrendSlot"></div>
 
         <div>
@@ -773,6 +867,7 @@
       </div>
     `;
 
+    bindReview(act);
     const centerBtn = document.getElementById('centerPinBtn');
     if (centerBtn && hasCoords) {
       centerBtn.addEventListener('click', () => {

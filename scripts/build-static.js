@@ -109,7 +109,7 @@ async function main() {
         if (!dryRun) {
             const preArticles = deduplicate(raw, timestamp);
             preArticles.forEach(a => { a.classification = classify(a); });
-            await embedArticles(preArticles, { db, now: () => timestamp });
+            triageStats.embeddings = await embedArticles(preArticles, { db, now: () => timestamp });
             for (const a of preArticles) if (a.embedding) embeddingsById.set(a.id, a.embedding);
         }
 
@@ -123,7 +123,7 @@ async function main() {
         });
         const coreHealthy = newsResult.health.status !== 'failed';
         const alerts = advanceAlerts(result.situations, db.getState('alertState', {}), { successful: coreHealthy, now: timestamp });
-        const health = { status: coreHealthy ? 'ok' : 'partial', sources };
+        const health = { status: coreHealthy ? 'ok' : 'partial', sources, audit: result.audit, triage: triageStats };
         db.storeCycle(result, health, alerts.state, alerts.alerts, timestamp, gdeltResult.providerResponses || []);
 
         const cfg = llmConfig();
@@ -155,7 +155,7 @@ async function main() {
         fs.writeFileSync(path.join(DIST, 'data', 'activities.json'), JSON.stringify(activitiesPayload));
         fs.writeFileSync(path.join(DIST, 'data', 'news.json'), JSON.stringify({ news: rankedNews, health: newsResult.health, lastFetch: timestamp }));
         fs.writeFileSync(path.join(DIST, 'data', 'escalations.json'), JSON.stringify({ escalations }));
-        fs.writeFileSync(path.join(DIST, 'data', 'health.json'), JSON.stringify({ status: 'snapshot', pipelineVersion: VERSION, lastFetch: timestamp, providers }));
+        fs.writeFileSync(path.join(DIST, 'data', 'health.json'), JSON.stringify({ status: 'snapshot', pipelineVersion: VERSION, lastFetch: timestamp, providers, audit: result.audit, triage: triageStats }));
 
         console.log(`[build-static] Built dist/ (${result.situations.length} situations, ${rankedNews.length} news items, MONITOR_API_URL=${apiUrl || '<snapshot-mode>'})`);
     } finally {
