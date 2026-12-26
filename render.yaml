@@ -1,4 +1,4 @@
-# Render Blueprint for Global Activity Monitor live backend (Option B — Free Tier, no card required)
+# Docker backend. Configure persistent storage separately for retained SQLite history.
 services:
   - type: web
     name: global-activity-monitor-api

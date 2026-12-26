@@ -1,7 +1,7 @@
 {
   "name": "global-activity-monitor",
   "version": "5.5.1",
-  "description": "OSINT geopolitical & crisis monitor with offline 34k-city GeoNames + Natural Earth polygon geo-engine, Gemini triage + 256d semantic clustering, Laplace-smoothed country anomaly surges, and Dual-Mode GitHub Pages deployment",
+  "description": "Global Activity Monitor by Victor Jotham Ashioya. Follow geopolitical events and crises on a world map, inspect source evidence, track evolving stories and score your forecasts. Runs without API keys.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -24,5 +24,11 @@
   },
   "overrides": {
     "qs": "6.16.0"
+  },
+  "author": "Victor Jotham Ashioya",
+  "homepage": "https://ashioyajotham.github.io/global-activity-monitor/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ashioyajotham/global-activity-monitor.git"
   }
 }

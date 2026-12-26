@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use Global Activity Monitor in your research, please cite the software and the revision you used."
+type: software
+title: Global Activity Monitor
+authors:
+  - given-names: Victor Jotham
+    family-names: Ashioya
+repository-code: "https://github.com/ashioyajotham/global-activity-monitor"
+url: "https://ashioyajotham.github.io/global-activity-monitor/"
+keywords:
+  - open-source intelligence
+  - geopolitics
+  - crisis monitoring
+  - forecasting
