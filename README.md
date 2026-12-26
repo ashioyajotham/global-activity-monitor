@@ -52,12 +52,12 @@ GAM can miss events, join unrelated reports or split a developing story. Several
 
 Review flags and forecasts stay in the current browser profile and web origin. They do not sync. Export them before clearing site data.
 
-## Credit and licence
+## Contributing and citation
 
-Global Activity Monitor was created by **Victor Jotham Ashioya**. If you use GAM in research, a public dashboard or a derivative project, please credit the original work and link back to this repository. [Citation metadata](CITATION.cff) is available for research use.
+See [Contributing](CONTRIBUTING.md) for tests and reporting guidelines. For research use, [cite the software](CITATION.cff) and identify the revision you used.
 
-Suggested credit — *Based on [Global Activity Monitor](https://github.com/ashioyajotham/global-activity-monitor) by Victor Jotham Ashioya.*
+## Licence
 
-The project declares the [MIT licence](https://opensource.org/license/mit). The credit line above is a request. External reporting, data and dependencies retain their own terms. See [data sources and attribution](docs/operations.md#data-sources-and-attribution).
+GAM is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution and [data sources](docs/operations.md#data-sources-and-attribution) for third-party terms.
 
 *Never stop #MonitoringTheSituation.*
