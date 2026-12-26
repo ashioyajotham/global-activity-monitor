@@ -323,7 +323,7 @@
       }
       if (state.search) {
         const q = state.search.toLowerCase();
-        const hay = `${act.region || ''} ${act.name || ''} ${act.type || ''} ${act.brief || act.description || ''} ${(act.parties || []).join(' ')}`.toLowerCase();
+        const hay = `${act.theater?.name || ""} ${act.storyline?.label || ""} ${act.region || ''} ${act.name || ''} ${act.type || ''} ${act.brief || act.description || ''} ${(act.parties || []).join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -476,15 +476,64 @@
         <option value="KIN:STATECRAFT">Statecraft &amp; Tension (${kinCount('KIN:STATECRAFT')})</option>
         <option value="KIN:CRISIS">Crisis &amp; Disaster (${kinCount('KIN:CRISIS')})</option>
       </optgroup>
-      <optgroup label="8 OSINT Categories">
+      <optgroup label="OSINT Categories">
         ${CATEGORIES.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)} (${byCat[c] || 0})</option>`).join('')}
       </optgroup>
     `;
     el.categorySelect.value = prev;
   }
 
+  // Filters apply to incidents first. A hidden lead must never reappear via a group.
+  const viewMode = document.getElementById('storyMode');
+  const expanded = new Set();
+  function groupCards(list) {
+    const mode = viewMode.value;
+    const groups = new Map();
+    for (const a of list) {
+      const key = mode === 'country' && a.theater ? 'country-' + a.theater.code
+        : mode === 'story' && a.storyline ? a.storyline.id : 'incident-' + a.id;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(a);
+    }
+    return [...groups].map(([key, members]) => {
+      const first = members[0];
+      const lead = mode === 'story' ? members.find(a => a.id === first.storyline?.leadId) || first : first;
+      const label = mode === 'country' ? first.theater?.name : members.length > 1 ? first.storyline?.label : null;
+      return { key, members, lead, label };
+    });
+  }
+  function related(act) {
+    return act.storyline ? state.activities.filter(a => a.storyline?.id === act.storyline.id) : [act];
+  }
+  function timeline(members, selected) {
+    return [...members].sort((a,b) => Date.parse(b.newestEvidenceAt) - Date.parse(a.newestEvidenceAt))
+      .map(a => `<button type="button" class="story-step" data-sit="${escapeHtml(a.id)}" aria-pressed="${a.id === selected}">
+        <span>${escapeHtml(a.region || 'Unlocated')} · ${escapeHtml(relativeTime(a.newestEvidenceAt || a.lastChecked))} · ${escapeHtml(a.evidenceState)}</span>
+        <strong>${escapeHtml(a.type)} · ${escapeHtml(a.score ?? '—')}</strong>
+        ${escapeHtml(a.headline || a.brief)}
+      </button>`).join('');
+  }
+  function storyPanel(act) {
+    const story = act.storyline;
+    if (!story) return '';
+    const members = related(act);
+    const changes = story.previousType ? `Previously ${escapeHtml(story.previousType)} · ${escapeHtml(relativeTime(story.changedAt))} ago` : '';
+    return `<section class="story-panel">
+      <div class="section-label">${escapeHtml(story.label)}</div>
+      <strong>Lead · ${escapeHtml(story.type)}</strong>
+      <div>${escapeHtml(story.reason)} · ${escapeHtml(relativeTime(story.changedAt || story.since))} ago</div>
+      <div>${changes}</div>
+      ${story.pending ? `<div>Watching · ${escapeHtml(story.pending)}</div>` : ''}
+      ${members.length > 1 ? `<div>Active developments · newest first</div>${timeline(members, act.id)}` : ''}
+      <button type="button" class="link-action" id="storyForecasts">Linked forecasts</button>
+    </section>`;
+  }
+  viewMode.onchange = () => { renderSituationList(); };
+
   function renderSituationList() {
     const list = getFilteredActivities();
+    const cards = groupCards(list);
+    document.getElementById('storyCount').textContent = `${cards.length} cards · ${list.length} incidents`;
     if (!list.length) {
       el.situationList.innerHTML = `
         <div class="empty-state">
@@ -494,8 +543,9 @@
       return;
     }
 
-    el.situationList.innerHTML = list.map(act => {
-      const selected = act.id === state.selectedId;
+    el.situationList.innerHTML = cards.map(({ key, members, lead: act, label }) => {
+      const selected = members.some(a => a.id === state.selectedId);
+      const many = members.length > 1;
       const color = sevColor(act.score);
       const isDev = act.evidenceState !== 'confirmed';
       const isSensor = act.confidence === 'authoritative';
@@ -518,19 +568,29 @@
           <div class="sit-top">
             <div class="sit-title-wrap">
               <span class="sev-pill" style="color:${color}">${scoreText}</span>
-              <span class="sit-region">${escapeHtml(act.region || act.name || 'Unknown')}</span>
+              <span class="sit-region">${escapeHtml(label || act.region || act.name || 'Unknown')}</span>
             </div>
             <span class="sit-age">${escapeHtml(relativeTime(act.newestEvidenceAt || act.lastChecked))}</span>
           </div>
           <div class="sit-meta">${escapeHtml(act.type || 'Unclassified')}</div>
           <p class="sit-brief">${escapeHtml(briefText)}</p>
           <div class="sit-foot">
-            <span>${verLabel}</span>
+            <span>${many ? (viewMode.value === 'story' && act.storyline?.leadId === act.id ? 'Lead · ' : 'Top visible · ') : ''}${verLabel}</span>
             ${momHtml}
           </div>
         </button>
+        ${many ? `<details class="story-children" data-story="${escapeHtml(key)}" ${expanded.has(key) ? 'open' : ''}>
+          <summary>${members.length} developments · newest first</summary>
+          ${timeline(members, state.selectedId)}
+        </details>` : ''}
       `;
     }).join('');
+    for (const d of el.situationList.querySelectorAll('[data-story]')) {
+      d.ontoggle = () => {
+        if (!d.isConnected) return;
+        if (d.open) expanded.add(d.dataset.story); else expanded.delete(d.dataset.story);
+      };
+    }
   }
 
   // ── Rendering: Zone 3 (Theater Bar + Screen-Space Pins & Spiderfy) ────────
@@ -859,6 +919,7 @@
         </div>
 
         <button class="icon-pill" type="button" id="forecastSituation">Forecast from this dossier</button>
+        ${storyPanel(act)}
         ${reviewPanel(act, articles)}
         <div id="dossierTrendSlot"></div>
 
@@ -881,7 +942,12 @@
     `;
 
     document.getElementById('forecastSituation').onclick = () =>
-      window.openForecast(Forecast.snapshot(act, state.envelope?.lastFetch));
+      window.openForecast(Forecast.snapshot(act, state.envelope?.lastFetch, related(act)));
+    const linked = document.getElementById('storyForecasts');
+    if (linked) linked.onclick = () => window.openStoryForecasts(act.storyline);
+    for (const child of el.dossierView.querySelectorAll('.story-step')) {
+      child.onclick = () => selectSituation(child.dataset.sit, { focusMap: true });
+    }
     bindReview(act);
     const centerBtn = document.getElementById('centerPinBtn');
     if (centerBtn && hasCoords) {
@@ -1013,9 +1079,10 @@
       useStaticSnapshot = false;
     }
     state.envelope = data;
+    const prior = state.activities.find(a => a.id === state.selectedId)?.storyline;
     state.activities = data.activities;
     if (state.selectedId && !state.activities.some(a => a.id === state.selectedId)) {
-      state.selectedId = null;
+      state.selectedId = (prior && state.activities.find(a => a.storyline?.id === prior.id && a.id === a.storyline.leadId)?.id) || null;
     }
     renderAll();
   }
@@ -1370,7 +1437,7 @@
 
   // Keyboard Navigation
   window.addEventListener('keydown', e => {
-    const inInput = document.activeElement === el.searchInput || document.activeElement === el.categorySelect;
+    const inInput = document.activeElement.matches('input, select, textarea, summary');
     if (e.key === '/' && !inInput) {
       e.preventDefault();
       el.searchInput.focus();
@@ -1383,10 +1450,11 @@
       el.intelRail.classList.remove('drawer-open');
       renderPins();
     } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !inInput) {
-      const list = getFilteredActivities();
+      const groups = groupCards(getFilteredActivities());
+      const list = groups.map(g => g.lead);
       if (!list.length) return;
       e.preventDefault();
-      const idx = list.findIndex(a => a.id === state.selectedId);
+      const idx = groups.findIndex(g => g.members.some(a => a.id === state.selectedId));
       const next = e.key === 'ArrowDown'
         ? list[(idx + 1) % list.length]
         : list[(idx <= 0 ? list.length : idx) - 1];

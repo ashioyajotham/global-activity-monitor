@@ -49,6 +49,22 @@ Global Activity Monitor turns high-volume international news and physical disast
 
 ---
 
+## Storylines and country views
+
+The feed starts in **Storylines**. Expand a card for its active developments in order of newest evidence. Select a development to inspect its own location, sources, confidence and score. Its dossier also links to the other developments in that story, including those hidden by a feed filter. The map keeps individual locations. Filters and verification totals count incidents. The rail shows both visible cards and incident counts.
+
+- **Countries** gives one overview per known geographic parent, even across unrelated issues. Reports with no clear country remain separate. Country grouping does not create map coordinates.
+- **Incidents** restores the individual feed. Distinct named places are protected from accidental corroboration through shared incident keys.
+- **Forecast from this dossier** records the selected incident and the current storyline context. Open **Linked forecasts** on any member to review or export forecasts for that episode. The forecast stays in the local log when the feed expires. Earlier forecasts without story IDs remain standalone.
+
+### How the lead changes
+
+The pipeline groups related security developments involving a country pair or a country and a recognized actor. It excludes agency alerts, unrelated disasters and routine activities such as exercises and drug interdictions. The rule uses existing country, location and participant data, including optional model extraction. It does not call a model. Country names alone do not establish corroboration. A group is a navigation aid, not evidence that one event caused another.
+
+The initial lead maximizes incident severity × verification weight × category weight × freshness. Confirmation weighs 1.4, armed conflict weighs 1.35 and other security operations weigh 1.15. Other factors default to 1. Freshness halves every 12 hours. A competing category must exceed the incumbent by more than 10% and lead on two distinct scans, or be confirmed and exceed the margin. If the old category disappears, the best remaining incident leads immediately. The last category change and pending challenger are shown in the dossier. These are provisional ranking choices, not probabilities. Incidents retain their own scores, alert state and independent origins.
+
+Continuity uses the existing identities history with a 48-hour maximum gap. Timelines show active members only. Different crises between the same actors can still group together. Ambiguous locations, missing actors and multilateral cases can fragment. The country view and raw incident view remain available for inspection.
+
 ## Forecast log
 
 Open **Forecasts** for the complete browser-local log, or use **Forecast from this dossier** to save a copy of the current headline, source references, category, event record and severity with a forecast. A saved forecast remains available after its dossier disappears. No key or additional inference is required.

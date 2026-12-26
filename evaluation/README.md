@@ -54,3 +54,7 @@ node scripts/replay.js --rules --summary evaluation/cycles.json
 ```
 
 SQLite mode replays today's alert logic over retained situation snapshots. Alert state starts empty. Failed and partial scans reset streaks. Gaps in retention and missing failure records can change alert timing. Raw mode requires chronological JSON cycles with complete article lists. The optional rules flag strips model triage and embeddings. Omit it to preserve supplied enrichment. Omit summary for newline-delimited situation and alert records. The synthetic flood example confirms on scan two, breaks the streak on scan three and alerts once on scan five.
+
+## Storyline association
+
+Run `node scripts/evaluate-storylines.js` to evaluate pairwise association. Each row in storylines.json supplies the expected story ID, category, country, region and headline. For every pair, a false link counts as an overmerge and a missed link counts as fragmentation. The script reports precision and recall separately. The 20 synthetic examples contain nine positive pairs and 181 negative pairs. They test the grouping layer with given locations and classifications, not field accuracy. Run `node --test tests/storylines.test.js` for raw headlines, model-key collisions, continuity, label changes and forecast attachment.

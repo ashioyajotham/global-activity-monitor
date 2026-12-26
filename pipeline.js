@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { attachStorylines } = require('./storylines');
 const { extractCountries, extractActors } = require('./countries-data');
 const { resolvePlace } = require('./geo-engine');
 const { cosineSimilarity, buildIdfTable, idfCosineSimilarity } = require('./embeddings');
@@ -344,7 +345,7 @@ const RULES = [
     ['Civil Unrest', 5, /\b(violent (?:protests|clashes)|riots?|military coup|coup attempt|martial law)\b/i],
 
     // Tier 3: Military Posture, Civil Protests, Geopolitical Tension, & Diplomacy (2.0 - 3.0)
-    ['Military Operations', 2.5, /\b(troops deployed|military deployment|military operation|missile test|nuclear weapon|uranium enrichment|warships?|naval defenses?|suspicious package .* barracks)\b/i],
+    ['Military Operations', 2.5, /\b(troops deployed|military deployment|military operation|missile test|nuclear weapon|uranium enrichment|warships?|(?:navy|naval) (?:expeditionary )?(?:mobile base|vessels?|ships?)\b[^.!?]{0,65}\b(?:operating|deployed|spotted|sighted)|naval defenses?|suspicious package .* barracks)\b/i],
     ['Civil Unrest', 2, /\b(protests?|protesters|demonstrations?|general strike|cracks? down|cracking down|block roads?|delay return to civilian rule)\b/i],
     ['Geopolitical Tension', 2.8, /\b(sanctions?|embargo|summons? .* ambassador|expels? .* diplomat|spy agency|espionage|sabotage|hybrid attacks?)\b/i],
     ['Diplomacy', 2, /\b(ceasefire|peace talks|diplomatic|treaty|(?:appoints?|recalls?|names?) (?:a |new )?ambassadors?|strengthen cooperation|restore .* ties)\b/i],
@@ -616,6 +617,11 @@ function compatible(a, b, idfMap = null) {
     const sameCategory = a.classification.category === b.classification.category;
     const sameKinship = relatedCategories(a.classification.category, b.classification.category);
     if (!sameKinship) return false;
+
+    // A shared model key cannot make reports from distinct named cities corroborate each other.
+    const specific = p => p?.name && p.specificity > 1 && !['country-approximate', 'maritime-theater', 'verified-agency', 'verified-sensor'].includes(p.precision);
+    if (specific(a.location) && specific(b.location) && a.location.country === b.location.country &&
+        a.location.name.toLowerCase() !== b.location.name.toLowerCase()) return false;
 
     // Tier 1: Exact Gemini structured incidentKey match within the same country/maritime theater
     const keyA = a.triage?.incidentKey, keyB = b.triage?.incidentKey;
@@ -967,6 +973,7 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
         });
     }
 
+    attachStorylines(situations, previous, now);
     return situations.sort((a, b) => b.rankScore - a.rankScore || (b.score || 0) - (a.score || 0) || a.id.localeCompare(b.id));
 }
 
