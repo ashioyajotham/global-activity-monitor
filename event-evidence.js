@@ -18,7 +18,8 @@ function humanitarianEvidence(title, snippet) {
 const policy = /\b(?:enacts?|enacted|passes|passed|adopts?|adopted|approves?|approved|implements?|implemented|imposes?|imposed|lifts?|lifted|repeals?|repealed|signs?|signed|introduces?|introduced)\b[^.!?;]{0,55}\b(?:border|immigration|asylum|refugee|defen[cs]e|security|emergency|energy|export|import|migration|military)\b[^.!?;]{0,35}\b(?:policy|law|bill|rules?|regulations?|restrictions?|ban|controls?|reform|decree)\b/i;
 function policyMeasure(title) {
     if (/\b(?:could|may|might|would|plans? to|set to|urged to|fails? to|refuses? to|not|denies|proposes?|sanctions?|embargo|treaty|bilateral|ceasefire)\b/i.test(title)) return null;
-    return title.match(policy)?.[0] || null;
+    const restriction = /\b(?:(?:bans?|banned|restricts?|suspends?) (?:the )?(?:exports?|imports?) of|(?:tightens?|eases?) (?:border|immigration|asylum) (?:checks|controls|rules))\b/i;
+    return title.match(policy)?.[0] || title.match(restriction)?.[0] || null;
 }
 
 function grounded(entry, article) {

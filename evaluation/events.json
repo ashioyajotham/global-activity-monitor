@@ -1,0 +1,18 @@
+[
+  {"id": "event-01", "article": {"title": "Kenya approves new border controls"}, "expected": {"category": "Policy", "event": {"assertion": "reported", "impact": "policy"}}},
+  {"id": "event-02", "article": {"title": "Shelling continues in Sudan"}, "expected": {"category": "Armed Conflict", "event": {"temporality": "ongoing", "development": "continuation"}}},
+  {"id": "event-03", "article": {"title": "Airstrikes intensify in Yemen"}, "expected": {"category": "Armed Conflict", "event": {"development": "escalation"}}},
+  {"id": "event-04", "article": {"title": "Protests erupt in Uganda"}, "expected": {"category": "Civil Unrest", "event": {"development": "initiation"}}},
+  {"id": "event-05", "article": {"title": "Evacuation order lifted after floods in Kenya"}, "expected": {"category": null, "event": {"development": "resolution"}}},
+  {"id": "event-06", "article": {"title": "Wildfire destroys homes in Italy"}, "expected": {"category": "Disaster", "event": {"impact": "infrastructure"}}},
+  {"id": "event-07", "article": {"title": "Tanzania denies reports of airstrikes"}, "expected": {"category": null, "event": {"assertion": "denied"}}},
+  {"id": "event-08", "article": {"title": "Officials contest claims of shelling in Yemen"}, "expected": {"category": null, "event": {"assertion": "disputed"}}},
+  {"id": "event-09", "article": {"title": "Will military intervention happen in Cuba?"}, "expected": {"category": null, "event": {"temporality": "hypothetical"}}},
+  {"id": "event-10", "article": {"title": "French government weighs military action in Libya"}, "expected": {"category": "Geopolitical Tension", "event": {"development": "review", "impact": "unknown"}}},
+  {"id": "event-11", "article": {"title": "Kenya warns of possible sanctions"}, "expected": {"category": "Geopolitical Tension", "event": {"development": "warning"}}},
+  {"id": "event-12", "article": {"title": "Sudan marks anniversary of mass displacement"}, "expected": {"category": null, "event": {"temporality": "historical"}}},
+  {"id": "event-13", "article": {"title": "Floods force thousands to flee in Bangladesh"}, "expected": {"category": "Disaster", "event": {"impact": "displacement"}}},
+  {"id": "event-14", "article": {"title": "Shelling in Yemen leaves three injured"}, "expected": {"category": "Armed Conflict", "event": {"impact": "casualties"}}},
+  {"id": "event-15", "article": {"title": "Kenya declares state of emergency after flooding"}, "expected": {"category": "Disaster", "event": {"development": "initiation"}}},
+  {"id": "event-16", "article": {"title": "Exhibition explores shelling in Ukraine"}, "expected": {"category": null, "event": {"development": "background"}}}
+]
