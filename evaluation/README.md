@@ -22,6 +22,12 @@ The first 72 examples informed rule changes. The 24 check examples were written 
 
 The evaluator measures the article classification stage before grouping, expiry or alerting. Both uncertain and irrelevant decisions count as negative. Category recall requires the correct category on an expected positive. Country recall requires detection and the correct country on a positive with a country label. Omit country for ambiguous bilateral stories. Undefined ratios are null. Use the JSON rows to inspect exact decisions and reasons.
 
+## Event field checks
+
+Run `node scripts/evaluate.js --cases evaluation/events.json` for 16 targeted examples with 19 explicit field labels. The optional `expected.event` object labels only fields to score. Field errors list case IDs. JSON reports include evidence and paired field results when model records are available. A correct classification can still have a wrong event field.
+
+The P2 table above is historical. Both the development and check sets informed P3 changes and now serve as regression tests. P3 matched all 96 category decisions. The California wildfire still lacks a country match. On the 16 event examples, the first run missed one future question. After the question rule changed, 19 of 19 field labels matched. None of these sets measure independent production accuracy.
+
 ## Build a private evaluation set
 
 ```sh

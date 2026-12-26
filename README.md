@@ -49,6 +49,22 @@ Global Activity Monitor turns high-volume international news and physical disast
 
 ---
 
+## Event records
+
+Both classifiers produce a schema 1 event record on each article classification. Open **Classification audit** to see each source independently. A situation exposes its representative article's record, not a consensus across the cluster. The wire also carries the record. Existing cached classifications without event fields still work.
+
+| Field | Meaning |
+|---|---|
+| temporality | Current, ongoing, imminent, historical, hypothetical or unknown |
+| assertion | Reported, disputed, denied or unknown. Confirmation stays at the situation level. |
+| development | Initiation, escalation, continuation, resolution, review, warning, background or unknown |
+| impact | One primary impact covering casualties, displacement, infrastructure, policy or deprivation, otherwise unknown |
+| evidence | Field, origin, normalized source, zero-based JavaScript string offset and excerpt |
+
+The classifier infers current and reported for eligible news without a more specific cue. These defaults do not establish when an event happened or whether it is true. Explicit local cues take precedence over optional model hints. Quotes establish source text, not entailment. English headline rules can still misread complex sentences, especially multiple events or a denial about only part of a claim.
+
+Historical, hypothetical, background, disputed and denied claims identified by these checks do not create active news situations. A review of military options can score as geopolitical tension. An eligible resolution update can appear unscored in Live Wire. It does not close a previously reported incident. Agency records retain their provider classification. The event record adds no separate model request.
+
 ## Reviewing a scan
 
 Open **System Telemetry** from the connection badge. The live API and static snapshots expose the same scan counters under `health.audit` in activities and `audit` in the health response.

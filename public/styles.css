@@ -994,3 +994,14 @@ a { color: inherit; text-decoration: none; }
 .audit-diff { color: var(--elev); }
 .audit-panel select { width: 100%; padding: 7px; margin-top: 6px; background: var(--bg-card); color: var(--text-1); border: 1px solid var(--border-strong); }
 .audit-panel p { margin: 6px 0; }
+.event-fields {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 5px 12px;
+  padding: 8px 0;
+  margin: 6px 0;
+  border-block: 1px solid var(--border-strong);
+}
+.event-fields dt { text-transform: capitalize; }
+.event-fields dd { margin: 0; color: var(--text-1); }
+.event-fields small { display: block; color: var(--text-2); font-size: 11px; }

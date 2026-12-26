@@ -10,6 +10,7 @@
  * transparently to the deterministic Phase 1 rules in pipeline.js.
  */
 
+const { cleanEvent, prompt: eventPrompt } = require('./event-record');
 const { grounded } = require('./event-evidence');
 const { lookupCountry } = require('./countries-data');
 const { resolvePlace } = require('./geo-engine');
@@ -61,6 +62,7 @@ function buildPrompt(batch) {
         '- "actors": array of up to 3 key actors/countries/groups involved',
         '- "summary": concise 1-sentence factual summary (max 160 chars)',
         '- "evidenceQuote": short verbatim phrase from title/snippet justifying the classification (required for relevant entries)',
+        eventPrompt,
         '- "reason": short tag (e.g. "explicit-event","metaphorical","sports","business","opinion","negated","routine-news")',
         '',
         'Articles:',
@@ -123,6 +125,7 @@ function validateEntry(entry) {
         actors,
         summary,
         evidenceQuote,
+        event: cleanEvent(entry.event),
         reason,
     };
 }
