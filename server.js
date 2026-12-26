@@ -185,6 +185,9 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
 
     // Explicit public allowlist: no .env, database, or backend source files.
     app.get('/', (_, res) => res.sendFile(path.join(__dirname, 'index.html')));
+    for (const file of ['LICENSE', 'NOTICE']) {
+        app.get('/' + file, (_, res) => res.type('text/plain').sendFile(path.join(__dirname, file)));
+    }
     app.get('/favicon.ico', (_, res) => res.status(204).end());
     app.use('/assets', express.static(path.join(__dirname, 'public'), { dotfiles: 'deny', index: false }));
 

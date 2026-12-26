@@ -135,6 +135,10 @@ async function main() {
         fs.mkdirSync(path.join(DIST, 'data'), { recursive: true });
         copyDirIfExists(path.join(ROOT, 'public'), path.join(DIST, 'assets'));
 
+        for (const file of ['LICENSE', 'NOTICE']) {
+            fs.copyFileSync(path.join(ROOT, file), path.join(DIST, file));
+        }
+
         const apiUrl = (process.env.MONITOR_API_URL || '').trim().replace(/\/+$/, '');
         const rawHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
         const configScript = `<script>window.MONITOR_API_URL=${JSON.stringify(apiUrl)};</script>`;

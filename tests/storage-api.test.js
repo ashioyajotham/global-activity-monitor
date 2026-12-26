@@ -66,6 +66,12 @@ test('API uses public allowlist, CORS allowlist, common envelope, and single-fli
         assert.equal(data.activities[0].evidenceState, 'confirmed');
         assert.deepEqual((await (await fetch(origin + "/api/health")).json()).audit, data.health.audit);
         assert.ok(data.health.audit.total > 0);
+        for (const file of ['LICENSE', 'NOTICE']) {
+            const response = await fetch(origin + '/' + file);
+            assert.equal(response.status, 200);
+            assert.match(response.headers.get('content-type'), /text\/plain/);
+            assert.equal(await response.text(), require('node:fs').readFileSync(require('node:path').join(__dirname, '..', file), 'utf8'));
+        }
         for (const filename of ['/.env', '/db.js', '/monitor.db', '/package.json', '/pipeline.js']) {
             assert.equal((await fetch(origin + filename)).status, 404);
         }

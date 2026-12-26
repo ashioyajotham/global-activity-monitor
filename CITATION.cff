@@ -1,6 +1,7 @@
 cff-version: 1.2.0
 message: "If you use Global Activity Monitor in your research, please cite the software and the revision you used."
 type: software
+license: Apache-2.0
 title: Global Activity Monitor
 authors:
   - given-names: Victor Jotham
