@@ -293,7 +293,7 @@ const DEMONYMS = {
     'nigerian': 'Nigeria', 'nigerians': 'Nigeria',
     'pakistani': 'Pakistan', 'pakistanis': 'Pakistan',
     'indian': 'India', 'indians': 'India',
-    'sudanese': 'Sudan',
+    'south sudanese': 'South Sudan', 'sudanese': 'Sudan',
     'yemeni': 'Yemen', 'yemenis': 'Yemen',
     'lebanese': 'Lebanon',
     'syrian': 'Syria', 'syrians': 'Syria',

@@ -10,6 +10,7 @@
  * transparently to the deterministic Phase 1 rules in pipeline.js.
  */
 
+const { grounded } = require('./event-evidence');
 const { lookupCountry } = require('./countries-data');
 const { resolvePlace } = require('./geo-engine');
 
@@ -18,7 +19,7 @@ const ALLOWED_CATEGORIES = new Set([
     'Terrorism & Insurgency',
     'Military Operations',
     'Geopolitical Tension',
-    'Diplomacy',
+    'Diplomacy', 'Policy',
     'Civil Unrest',
     'Humanitarian Crisis',
     'Disaster',
@@ -51,7 +52,7 @@ function buildPrompt(batch) {
         'Return ONLY a JSON array matching the input ids, where each element has:',
         '- "id": string (exact input id)',
         '- "relevant": boolean',
-        '- "category": one of ["Armed Conflict","Terrorism & Insurgency","Military Operations","Geopolitical Tension","Diplomacy","Civil Unrest","Humanitarian Crisis","Disaster"] or null if irrelevant. Use "Terrorism & Insurgency" for non-state militant/extremist/bandit attacks, car bombs, suicide bombings, hostage-takings, and village/mine raids; "Military Operations" for naval/air interdictions, vessel seizures, friendly fire, and force posture; "Geopolitical Tension" for espionage/sabotage accusations, deterrence warnings, sanctions, and ambassador summons; "Diplomacy" for peace talks, treaties, and cooperation summits.',
+        '- "category": one of ["Armed Conflict","Terrorism & Insurgency","Military Operations","Geopolitical Tension","Diplomacy","Policy","Civil Unrest","Humanitarian Crisis","Disaster"] or null if irrelevant. Use "Terrorism & Insurgency" for non-state militant/extremist/bandit attacks, car bombs, suicide bombings, hostage-takings, and village/mine raids; "Military Operations" for naval/air interdictions, vessel seizures, friendly fire, and force posture; "Geopolitical Tension" for espionage/sabotage accusations, deterrence warnings, sanctions, and ambassador summons; "Diplomacy" for peace talks, treaties, and cooperation summits. Use "Policy" for concrete national measures affecting security, migration, trade or energy. Reject personal profiles and background mentions of refugee status without a current emergency.',
         '- "severity": continuous number from 1.0 to 10.0 (1 decimal place), or null if irrelevant. Anchors: 1.0-3.5 diplomatic/sanctions/localized protests; 4.0-6.5 active strikes/clashes/moderate disaster/refugee emergency; 7.0-8.5 lethal strikes with casualties/major offensive/declared emergency; 9.0-10.0 mass-casualty war/declared famine/catastrophic M7.5+ disaster',
         '- "locationName": string or null (specific city/town/province/strait where the event physically occurs, NOT where a diplomat is speaking)',
         '- "countryCode": 2-letter ISO alpha-2 code (e.g. "UA","PS","SD","IR","PK","NG") or null for international waters',
@@ -59,7 +60,7 @@ function buildPrompt(batch) {
         '- "highlights": array of up to 3 concise factual chips (e.g. ["9 killed", "Car bomb", "Reko Diq mine"])',
         '- "actors": array of up to 3 key actors/countries/groups involved',
         '- "summary": concise 1-sentence factual summary (max 160 chars)',
-        '- "evidenceQuote": short verbatim phrase from title/snippet justifying the classification (or empty string)',
+        '- "evidenceQuote": short verbatim phrase from title/snippet justifying the classification (required for relevant entries)',
         '- "reason": short tag (e.g. "explicit-event","metaphorical","sports","business","opinion","negated","routine-news")',
         '',
         'Articles:',
@@ -154,7 +155,8 @@ async function callGeminiBatch(batch, config, fetchImpl = fetch) {
         const text = answerPart?.text || '';
         const parsed = JSON.parse(text);
         if (!Array.isArray(parsed)) throw new Error('Gemini output was not a JSON array');
-        return parsed.map(validateEntry).filter(Boolean);
+        const inputs = new Map(batch.map(a => [a.id, a]));
+        return parsed.map(validateEntry).filter(e => e && inputs.has(e.id) && grounded(e, inputs.get(e.id)));
     } finally {
         clearTimeout(timer);
     }
@@ -191,7 +193,7 @@ async function triageRawItems(rawItems, { db, normalizeArticle, fetchImpl = fetc
         itemById.set(normalized.id, raw);
 
         const hit = db.getCachedTriage(normalized.id, config.model);
-        if (hit) {
+        if (hit && grounded(hit, normalized)) {
             raw._triage = { ...hit, model: config.model };
             cached++;
         } else {

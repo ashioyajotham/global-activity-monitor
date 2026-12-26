@@ -38,7 +38,7 @@
     'Terrorism & Insurgency',
     'Military Operations',
     'Geopolitical Tension',
-    'Diplomacy',
+    'Diplomacy', 'Policy',
     'Civil Unrest',
     'Humanitarian Crisis',
     'Disaster',
@@ -46,7 +46,7 @@
 
   const KINSHIP = {
     'KIN:KINETIC': new Set(['Armed Conflict', 'Terrorism & Insurgency', 'Military Operations']),
-    'KIN:STATECRAFT': new Set(['Geopolitical Tension', 'Diplomacy', 'Civil Unrest']),
+    'KIN:STATECRAFT': new Set(['Geopolitical Tension', 'Diplomacy', 'Policy', 'Civil Unrest']),
     'KIN:CRISIS': new Set(['Humanitarian Crisis', 'Disaster']),
   };
 
