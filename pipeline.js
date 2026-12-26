@@ -5,7 +5,8 @@ const { extractCountries, extractActors } = require('./countries-data');
 const { resolvePlace } = require('./geo-engine');
 const { cosineSimilarity, buildIdfTable, idfCosineSimilarity } = require('./embeddings');
 
-const VERSION = 'evidence-v1';
+const { humanitarianEvidence, policyMeasure, grounded } = require('./event-evidence');
+const VERSION = 'evidence-v2';
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const NEWS_RIVER_WINDOW_MS = 48 * 60 * 60 * 1000;
 
@@ -201,7 +202,7 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
     const validCoords = Number.isFinite(raw.lat) && Number.isFinite(raw.lng) && Math.abs(raw.lat) <= 90 && Math.abs(raw.lng) <= 180;
     const categories = Array.isArray(raw.categories) ? raw.categories.map(c => clean(c).toLowerCase()).filter(Boolean) : [];
     const authoritative = !!raw._authoritative && !!raw._structured;
-    const triage = raw._triage || null;
+    const triage = grounded(raw._triage, { title, snippet }) ? raw._triage : null;
 
     // Attempt offline GeoNames 34k-city upgrade when headline/snippet names a specific town ("in Pokrovsk", "near Bama")
     let geoNamesUpgrade = null;
@@ -333,7 +334,7 @@ const RULES = [
     ['Military Operations', 5.5, /\b(?:fighter jets?|warplanes?|aircraft|helicopters?|jets?)\s+(?:downed|shot down|intercepted)\b|\bfriendly fire\b/i],
     ['Disaster', 5, /\b(earthquake|tsunami|wildfire|flooding|floods?|cyclone|typhoon|hurricane|mass evacuation|state of emergency)\b/i],
     ['Humanitarian Crisis', 5.5, /\b(?:\d[\d,]*|thousands|tens of thousands|hundreds of thousands)\s+(?:tents?|homes?|shelters?)\s+(?:damaged|destroyed|flooded)\b/i],
-    ['Humanitarian Crisis', 5, /\b(refugees?|displaced|displacement|famine|starvation|humanitarian (?:crisis|emergency))\b/i],
+    ['Humanitarian Crisis', 5, /\b(refugees?|displace[sd]?|displacement|famine|starvation|humanitarian (?:crisis|emergency)|aid deliveries|relief supplies)\b/i],
     ['Civil Unrest', 5, /\b(violent (?:protests|clashes)|riots?|military coup|coup attempt|martial law)\b/i],
 
     // Tier 3: Military Posture, Civil Protests, Geopolitical Tension, & Diplomacy (2.0 - 3.0)
@@ -394,7 +395,13 @@ function classify(article) {
     if (patterns.metaphorDisaster.test(text)) {
         return { ...result, relevance: 'irrelevant', reasons: ['metaphorical-disaster-language'] };
     }
-    if (article.triage) {
+    const measure = policyMeasure(title);
+    const impact = humanitarianEvidence(title, snippet);
+    // Reject unsupported model labels without losing another real event in the headline.
+    const unsupportedImpact = article.triage?.category === 'Humanitarian Crisis' &&
+        (!impact || patterns.historical.test(title) || patterns.hypotheticalHeadline.test(title));
+    const policyConflict = measure && ['Humanitarian Crisis', 'Diplomacy'].includes(article.triage?.category);
+    if (article.triage && !unsupportedImpact && !policyConflict) {
         const t = article.triage;
         if (!t.relevant) {
             return { ...result, relevance: 'irrelevant', reasons: [`llm-${t.reason || 'filtered'}`], model: t.model };
@@ -435,6 +442,11 @@ function classify(article) {
         || /\breports?\s+no\s+casualties\b/i.test(text);
     if (negated) return { ...result, reasons: ['negated-or-disputed-impact'] };
 
+    if (measure && !/\b(killed|airstrikes?|riots?|protests?|clashes|earthquake)\b/i.test(title)) {
+        return { ...result, relevance: 'relevant', category: 'Policy', score: 2,
+            evidence: [{ text: title, matched: measure }], reasons: ['government-measure'] };
+    }
+
     // Headline-framed statecraft vs. interstate tension (prevents snippet words like "hybrid attacks" from hijacking speeches/accusations into Armed Conflict)
     const titleHasDirectFatalities = new RegExp(`\\b(?:kill|kills|killed|dead|deaths?)\\b`, 'i').test(title);
     if (!titleHasDirectFatalities) {
@@ -471,7 +483,8 @@ function classify(article) {
     const matches = titleMatches.length ? titleMatches : snippetMatches;
     if (!matches.length) return { ...result, reasons: ['insufficient-event-context'] };
 
-    const best = matches[0];
+    const best = matches.find(m => m.category !== 'Humanitarian Crisis' || impact);
+    if (!best) return { ...result, reasons: ['humanitarian-impact-not-established'] };
     if (best.category === 'Disaster' && patterns.metaphorDisaster.test(text)) {
         return { ...result, relevance: 'irrelevant', reasons: ['metaphorical-disaster-language'] };
     }
@@ -480,10 +493,14 @@ function classify(article) {
         return { ...result, reasons: ['violence-without-geopolitical-or-major-crisis-context'] };
     }
     if (best.category === 'Disaster' && best.score === 5 &&
-        !/\b(evacuat\w*|state of emergency|killed|deaths?|injured|damaged|destroyed|displaced|emergency shelters|survivors|aid|thousands|millions)\b/i.test(text)) {
+        !/\b(evacuat\w*|flee|fled|state of emergency|killed|deaths?|injured|damaged|destroyed|displaced|emergency shelters|survivors|aid|thousands|millions)\b/i.test(text)) {
         return { ...result, category: 'Disaster', reasons: ['impact-not-established'] };
     }
 
+    if (best.category === 'Humanitarian Crisis') {
+        return { ...result, relevance: 'relevant', category: best.category, score: best.score,
+            evidence: [{ text: impact, matched: impact }], reasons: ['humanitarian-impact'] };
+    }
     const sourceText = best.inTitle ? title : text;
     const at = best.match.index;
     const score = continuousFallbackScore(best);
@@ -618,6 +635,7 @@ const CATEGORY_HALF_LIFE_HOURS = {
     'Civil Unrest': 8,
     'Geopolitical Tension': 10,
     'Diplomacy': 12,
+    'Policy': 12,
     'Humanitarian Crisis': 18,
     'Disaster': 18,
 };
@@ -725,22 +743,9 @@ function curateBrief(group, representative) {
 function describeSeverity(category, score, hasAuthoritative) {
     if (!score) return 'Unscored — insufficient dated evidence in the active 24h window.';
     const tier = score >= 7.5 ? `Critical (${score}/10)` : score >= 4.5 ? `Elevated (${score}/10)` : `Monitoring (${score}/10)`;
-    if (hasAuthoritative) {
-        return score >= 7.5 ? `${tier} — Official agency severe emergency alert.`
-            : score >= 4.5 ? `${tier} — Official agency moderate disaster alert.`
-            : `${tier} — Official agency monitoring telemetry.`;
-    }
-    const byCat = {
-        'Armed Conflict': score >= 7.5 ? 'Reported casualties or mass violence in active conventional conflict.' : 'Active military airstrikes, shelling, or cross-border combat reported.',
-        'Terrorism & Insurgency': score >= 7.5 ? 'Mass-casualty militant, terrorist, or insurgent attack reported.' : 'Militant bombing, insurgent ambush, hostage-taking, or armed raid reported.',
-        'Military Operations': score >= 4.5 ? 'Naval/air interdiction, military aircraft/vessel incident, or kinetic force action.' : 'Military deployment, exercises, or strategic weapons posture.',
-        'Geopolitical Tension': 'Interstate espionage/sabotage accusation, deterrence warning, sanctions, or diplomatic confrontation.',
-        'Diplomacy': 'Peace or ceasefire negotiations, treaties, summits, or bilateral cooperation.',
-        'Humanitarian Crisis': score >= 7.5 ? 'Declared famine, starvation, or mass displacement reported.' : 'Refugee displacement or shelter emergency reported.',
-        'Disaster': score >= 7.5 ? 'Catastrophic natural disaster or widespread devastation.' : 'Significant natural disaster with evacuations or emergency impact.',
-        'Civil Unrest': score >= 4.5 ? 'Violent protests, riots, or coup attempt reported.' : 'Localized protests, strikes, or political crackdown reported.',
-    };
-    return `${tier} — ${byCat[category] || 'Reported geopolitical development.'}`;
+    const source = hasAuthoritative ? 'agency feed' : 'reported coverage';
+    return `${tier} — ${category} (${source}).`;
+
 }
 
 function describeCorroboration(evidenceState, confidence, sourceDiversity) {
