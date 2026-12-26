@@ -10,6 +10,7 @@
     "build:static": "node scripts/build-static.js",
     "cleanup": "node -e \"require('./db').init(); require('./db').cleanup(30); require('./db').close();\"",
     "test": "node --test tests/*.test.js",
+    "evaluate": "node scripts/evaluate.js",
     "replay": "node scripts/replay.js"
   },
   "dependencies": {

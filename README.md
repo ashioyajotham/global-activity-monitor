@@ -119,6 +119,7 @@ Global Activity Monitor supports **Dual-Mode Hosting**, pairing a static GitHub 
 
 ## Scripts & Testing
 
+- `npm run evaluate` — Runs the [offline evaluation and replay workflow](evaluation/README.md). No API key required.
 - `npm test` — Runs the full unit and integration suite (classification, corroboration, geospatial resolution, semantic clustering, adaptive polling, SQLite migrations, and HTTP API).
 - `npm run build:static` — Generates the static Dual-Mode `dist/` bundle (supports `--dry-run` for offline verification).
 - `npm run build:gazetteer` — Recompiles `data/cities.json` and `data/world-110m.json` / `public/world-110m.json`.

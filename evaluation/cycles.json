@@ -1,0 +1,77 @@
+[
+  {
+    "now": "2026-12-26T12:00:00Z",
+    "successful": true,
+    "articles": [
+      {
+        "title": "Kenya flooding triggers mass evacuation across the region",
+        "url": "https://one.example/1",
+        "pubDate": "2026-12-26T12:00:00Z"
+      }
+    ]
+  },
+  {
+    "now": "2026-12-26T12:05:00Z",
+    "successful": true,
+    "articles": [
+      {
+        "title": "Kenya flooding triggers mass evacuation across the region",
+        "url": "https://one.example/1",
+        "pubDate": "2026-12-26T12:00:00Z"
+      },
+      {
+        "title": "Kenya floods force mass evacuation throughout the region",
+        "url": "https://two.example/2",
+        "pubDate": "2026-12-26T12:00:00Z"
+      }
+    ]
+  },
+  {
+    "now": "2026-12-26T12:10:00Z",
+    "successful": false,
+    "articles": [
+      {
+        "title": "Kenya flooding triggers mass evacuation across the region",
+        "url": "https://one.example/1",
+        "pubDate": "2026-12-26T12:00:00Z"
+      },
+      {
+        "title": "Kenya floods force mass evacuation throughout the region",
+        "url": "https://two.example/2",
+        "pubDate": "2026-12-26T12:00:00Z"
+      }
+    ]
+  },
+  {
+    "now": "2026-12-26T12:15:00Z",
+    "successful": true,
+    "articles": [
+      {
+        "title": "Kenya flooding triggers mass evacuation across the region",
+        "url": "https://one.example/1",
+        "pubDate": "2026-12-26T12:00:00Z"
+      },
+      {
+        "title": "Kenya floods force mass evacuation throughout the region",
+        "url": "https://two.example/2",
+        "pubDate": "2026-12-26T12:00:00Z"
+      }
+    ]
+  },
+  {
+    "now": "2026-12-26T12:20:00Z",
+    "successful": true,
+    "articles": [
+      {
+        "title": "Kenya flooding triggers mass evacuation across the region",
+        "url": "https://one.example/1",
+        "pubDate": "2026-12-26T12:00:00Z"
+      },
+      {
+        "title": "Kenya floods force mass evacuation throughout the region",
+        "url": "https://two.example/2",
+        "pubDate": "2026-12-26T12:00:00Z"
+      }
+    ]
+  }
+]
