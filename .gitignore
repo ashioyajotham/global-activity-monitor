@@ -16,3 +16,4 @@ dist/
 *.db-wal
 *.db-shm
 gam-reviews*.json
+gam-forecasts*.json

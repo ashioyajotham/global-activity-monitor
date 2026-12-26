@@ -858,6 +858,7 @@
           </dl>
         </div>
 
+        <button class="icon-pill" type="button" id="forecastSituation">Forecast from this dossier</button>
         ${reviewPanel(act, articles)}
         <div id="dossierTrendSlot"></div>
 
@@ -879,6 +880,8 @@
       </div>
     `;
 
+    document.getElementById('forecastSituation').onclick = () =>
+      window.openForecast(Forecast.snapshot(act, state.envelope?.lastFetch));
     bindReview(act);
     const centerBtn = document.getElementById('centerPinBtn');
     if (centerBtn && hasCoords) {
