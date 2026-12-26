@@ -715,6 +715,17 @@
 
   const feedbackPrefix = 'gam:review:v1:';
   const reviewLabels = ['False positive', 'Wrong location', 'Wrong category', 'Severity too high', 'Duplicate', 'Missing context'];
+  function eventDetails(event) {
+    if (!event) return '';
+    const fields = ['temporality', 'assertion', 'development', 'impact'];
+    const lines = fields.map(field => {
+      const evidence = event.evidence?.find(e => e.field === field);
+      const quote = evidence ? `<small>${escapeHtml(evidence.source)} · ${escapeHtml(evidence.origin)} · “${escapeHtml(evidence.text)}”</small>` : '';
+      return `<dt>${field}</dt><dd>${escapeHtml(event[field] || 'unknown')}${quote}</dd>`;
+    });
+    return `<dl class="event-fields">${lines.join('')}</dl>`;
+  }
+
   function reviewPanel(act, articles) {
     const key = feedbackPrefix + act.id;
     let label = '';
@@ -732,6 +743,7 @@
         <div>${escapeHtml(c.category)} · ${escapeHtml(audit.route)}</div>
         ${phrase ? `<blockquote>${escapeHtml(phrase)}</blockquote>` : ''}
         <div>${escapeHtml(reason)}</div>
+        ${eventDetails(c.event)}
         <div>Pin · ${escapeHtml([audit.place, audit.locationSource, audit.precision].filter(Boolean).join(' · '))}</div>
         ${audit.gemini ? `<div class="${audit.rules !== audit.gemini ? 'audit-diff' : ''}">Rules · ${escapeHtml(audit.rules)}<br>Gemini (${escapeHtml(audit.modelRoute)}) · ${escapeHtml(audit.gemini)}</div>` : ''}
       </section>`;
@@ -760,7 +772,7 @@
         else localStorage.setItem(key, JSON.stringify({
           label, id: act.id, reviewedAt: new Date().toISOString(), version: act.pipelineVersion,
           headline: act.headline, region: act.region, score: act.score, category: act.type,
-          sources: (act.topArticles || []).map(a => ({ id: a.id, title: a.title, audit: a.audit })),
+          sources: (act.topArticles || []).map(a => ({ id: a.id, title: a.title, audit: a.audit, event: a.classification?.event })),
         }));
         note.textContent = label ? 'Saved in this browser only.' : 'Flag removed.';
       } catch { note.textContent = 'Unable to save. Check browser storage.'; }
@@ -846,6 +858,7 @@
           </dl>
         </div>
 
+        <button class="icon-pill" type="button" id="forecastSituation">Forecast from this dossier</button>
         ${reviewPanel(act, articles)}
         <div id="dossierTrendSlot"></div>
 
@@ -867,6 +880,8 @@
       </div>
     `;
 
+    document.getElementById('forecastSituation').onclick = () =>
+      window.openForecast(Forecast.snapshot(act, state.envelope?.lastFetch));
     bindReview(act);
     const centerBtn = document.getElementById('centerPinBtn');
     if (centerBtn && hasCoords) {
@@ -944,6 +959,7 @@
             <span>${escapeHtml(item.source || 'Wire')}${item.category ? ' · ' + escapeHtml(item.category) : ''}</span>
             ${score ? `<span class="sev-pill" style="color:${color}">${score}</span>` : ''}
           </div>
+          ${item.event?.development === 'resolution' ? '<span class="signal-chip">Resolution update</span>' : ''}
           <div class="wire-headline">${escapeHtml(item.title || '')}</div>
           <div class="wire-actions">
             <span>${escapeHtml(relativeTime(item.publishedAt || item.pubDate))} ago</span>

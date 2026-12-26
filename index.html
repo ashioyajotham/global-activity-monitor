@@ -10,6 +10,8 @@
   <link rel="stylesheet" href="./assets/styles.css" />
   <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js" defer></script>
+  <script src="./assets/forecast.js" defer></script>
+  <script src="./assets/forecast-ui.js" defer></script>
   <script src="./assets/app.js" defer></script>
 </head>
 <body>
@@ -42,6 +44,7 @@
           Intel Rail
         </button>
 
+        <button type="button" class="icon-pill" id="forecastBtn" aria-haspopup="dialog">Forecasts</button>
         <!-- Mode & Provider Telemetry Popover -->
         <div class="popover-anchor">
           <button id="telemetryBtn" type="button" class="telemetry-pill" aria-expanded="false" aria-controls="telemetryPopover">
@@ -152,5 +155,11 @@
       <button type="button" data-mtab="wire" class="mobile-tab">Live Wire <span id="mWireCount">0</span></button>
     </nav>
   </div>
+  <dialog id="forecastDialog" aria-labelledby="fcTitle">
+    <div class="fc-row"><h2 id="fcTitle">Forecast log</h2><button type="button" class="icon-pill fc-close" aria-label="Close forecast log">Close</button></div>
+    <p>Private to this browser. Export before clearing site data.</p>
+    <div class="fc-body"></div>
+    <div role="status"></div>
+  </dialog>
 </body>
 </html>

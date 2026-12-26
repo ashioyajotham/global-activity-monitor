@@ -6,6 +6,7 @@ const { resolvePlace } = require('./geo-engine');
 const { cosineSimilarity, buildIdfTable, idfCosineSimilarity } = require('./embeddings');
 
 const { humanitarianEvidence, policyMeasure, grounded } = require('./event-evidence');
+const { extractRecord, contextOnly } = require('./event-record');
 const VERSION = 'evidence-v2';
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const NEWS_RIVER_WINDOW_MS = 48 * 60 * 60 * 1000;
@@ -378,6 +379,36 @@ function continuousFallbackScore(best) {
 }
 
 function classify(article) {
+    const decision = classifyCandidate(article);
+    const event = extractRecord(article, decision);
+    const result = { ...decision, event };
+    if (decision.engine === 'agency') return result;
+    const blocked = contextOnly(event);
+    if (blocked && decision.relevance === 'relevant') {
+        return { ...result, relevance: 'uncertain', score: null, category: null,
+            reasons: ['event-context-only', ...decision.reasons] };
+    }
+    // A public review is a current development, even if the contemplated action never happens.
+    const review = event.evidence.find(e => e.field === 'development' && e.origin === 'rules');
+    if (!blocked && event.development === 'review' && review && !article.geoOnly &&
+        (decision.relevance === 'relevant' || decision.reasons.includes('insufficient-event-context')) &&
+        !/\b(?:killed|wounded|injured)\b/i.test(article.title)) {
+        return { ...result, engine: 'rules', category: 'Geopolitical Tension', score: 2.8, relevance: 'relevant',
+            event: { ...event, assertion: 'reported', temporality: 'current', impact: 'unknown',
+                evidence: [{ ...review, field: 'category' }, review] },
+            evidence: [{ text: article.title, matched: review.text }], reasons: ['military-options-under-review'] };
+    }
+    if (!blocked && event.development === 'resolution' &&
+        (decision.relevance === 'relevant' || decision.reasons.includes('impact-not-established')) &&
+        !/\b(?:killed|injured|wounded|renewed|resumed)\b/i.test(article.title)) {
+        return { ...result, relevance: 'uncertain', score: null, wireOnly: true,
+            event: { ...event, assertion: 'reported', temporality: 'current' },
+            reasons: ['resolution-update', ...decision.reasons] };
+    }
+    return result;
+}
+
+function classifyCandidate(article) {
     const title = article.title || '';
     const snippet = article.snippet || '';
     const text = `${title}. ${snippet}`;
@@ -443,7 +474,7 @@ function classify(article) {
         return { ...result, reasons: ['historical-hypothetical-or-opinion'] };
     }
 
-    const negated = /\b(no|not|without|denied|denies|averted|false)\b[^.!?]{0,55}\b(casualties|killed|attacks?|airstrikes?|bombings?|shelling|invasions?|massacres?|famine|earthquake|emergency)\b/i.test(title)
+    const negated = /\b(no|not|without|denied|denies|averted|false)\b(?! (?:responsibility|involvement|role|link|connection)\b)[^.!?]{0,55}\b(casualties|killed|attacks?|airstrikes?|bombings?|shelling|invasions?|massacres?|famine|earthquake|emergency)\b/i.test(title)
         || /\breports?\s+no\s+casualties\b/i.test(text);
     if (negated) return { ...result, reasons: ['negated-or-disputed-impact'] };
 
@@ -498,7 +529,7 @@ function classify(article) {
         return { ...result, reasons: ['violence-without-geopolitical-or-major-crisis-context'] };
     }
     if (best.category === 'Disaster' && best.score === 5 &&
-        !/\b(evacuat\w*|flee|fled|state of emergency|killed|deaths?|injured|damages|damaged|destroys|destroyed|displaced|emergency shelters|survivors|aid|thousands|millions)\b/i.test(text)) {
+        !/\b(evacuat\w*|flee|fled|state of emergency|killed|deaths?|injured|damages|damaged|destroys|destroyed|scorches|scorched|displaced|emergency shelters|survivors|aid|thousands|millions)\b/i.test(text)) {
         return { ...result, category: 'Disaster', reasons: ['impact-not-established'] };
     }
 
@@ -888,6 +919,7 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
             id,
             name: `${representative.location?.name || 'Location uncertain'} · ${category}`,
             headline: representative.title,
+            event: representative.classification.event,
             lat: representative.location?.lat ?? null,
             lng: representative.location?.lng ?? null,
             locationKey: locationKey(representative),
@@ -958,7 +990,7 @@ function rankNews(items, situations = [], now = new Date().toISOString(), { tria
         const a = enriched === raw ? prelim : normalizeArticle(enriched, now);
         const cls = classify(a);
         // Only surface OSINT-relevant geopolitical/crisis reporting in the watch-floor news river
-        if (cls.relevance !== 'relevant') continue;
+        if (cls.relevance !== 'relevant' && !cls.wireOnly) continue;
         if (seenTitleKeys.some(prev => similarity(prev, a.title) >= 0.88)) continue;
         seenIds.add(a.id);
         seenTitleKeys.push(a.title);
@@ -972,6 +1004,7 @@ function rankNews(items, situations = [], now = new Date().toISOString(), { tria
             id: a.id,
             pubDate: a.publishedAt,
             category: cls.category,
+            event: cls.event,
             score: cls.score,
             relevance: cls.relevance,
             situationId: articleToSit.get(a.id) || null,
