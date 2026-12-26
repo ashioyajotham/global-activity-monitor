@@ -2,15 +2,29 @@
 
 Run from the repository root on Node 22 or later. These commands make no model requests and do not modify the monitor database. All labels in the committed fixtures are author judgments. Most headlines are synthetic. The poetry case uses the observed headline and summary.
 
-## Reproduce the results
+## Run the current checks
 
 ```sh
 npm run evaluate
 npm run evaluate -- --cases evaluation/check.json
+node scripts/evaluate.js --cases evaluation/events.json
+node scripts/evaluate-storylines.js
 mkdir -p artifacts
 node scripts/evaluate.js --json > artifacts/results.json
 npm run replay -- --rules --summary evaluation/cycles.json
 ```
+
+### Current regression coverage
+
+| Fixture | Observed result | Scope |
+|---|---|---|
+| Development and check | 96 of 96 category decisions matched | One missing country attribution, the California wildfire |
+| Event records | 19 of 19 annotated fields matched across 16 cases | Only explicitly labeled fields count |
+| Storylines | 9 linked pairs and 181 separate pairs matched | 20 prepared incidents with supplied categories and places |
+
+These examples informed the implementation. They catch regressions and cannot establish field accuracy. The tests use no live model calls. Review a separately labeled archive sample for production estimates.
+
+### Historical baseline
 
 | Set | TP | FP | FN | TN | Precision | Recall | F1 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -18,7 +32,7 @@ npm run replay -- --rules --summary evaluation/cycles.json
 | Development, P2 | 35 | 4 | 1 | 32 | 89.7% | 97.2% | 93.3% |
 | Separate check, P2 | 10 | 3 | 2 | 9 | 76.9% | 83.3% | 80.0% |
 
-The first 72 examples informed rule changes. The 24 check examples were written after those changes and scored without further tuning. Both sets share an author and include similar scenarios. Neither estimates performance on a natural news stream. The development baseline records the parent commit, metrics and missed IDs in baseline.json. A missing country on a relevant story is included in errors if an unambiguous country was expected.
+The 72 development examples informed P2. The 24 check examples were scored separately at that stage. Both sets informed later changes. Both sets share an author and include similar scenarios. Neither estimates performance on a natural news stream. The development baseline records the parent commit, metrics and missed IDs in baseline.json. A missing country on a relevant story is included in errors if an unambiguous country was expected.
 
 The evaluator measures the article classification stage before grouping, expiry or alerting. Both uncertain and irrelevant decisions count as negative. Category recall requires the correct category on an expected positive. Country recall requires detection and the correct country on a positive with a country label. Omit country for ambiguous bilateral stories. Undefined ratios are null. Use the JSON rows to inspect exact decisions and reasons.
 
@@ -26,7 +40,7 @@ The evaluator measures the article classification stage before grouping, expiry 
 
 Run `node scripts/evaluate.js --cases evaluation/events.json` for 16 targeted examples with 19 explicit field labels. The optional `expected.event` object labels only fields to score. Field errors list case IDs. JSON reports include evidence and paired field results when model records are available. A correct classification can still have a wrong event field.
 
-The P2 table above is historical. Both the development and check sets informed P3 changes and now serve as regression tests. P3 matched all 96 category decisions. The California wildfire still lacks a country match. On the 16 event examples, the first run missed one future question. After the question rule changed, 19 of 19 field labels matched. None of these sets measure independent production accuracy.
+The first run missed the timing of a future question. Adding a rule for that phrasing fixed the field mismatch. Keep the case as a regression test.
 
 ## Build a private evaluation set
 
