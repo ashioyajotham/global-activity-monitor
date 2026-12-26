@@ -142,7 +142,7 @@ async function embedArticles(articles, { db, fetchImpl = fetch, now = () => new 
         }
     }
 
-    return { enabled: true, model: config.model, cached, embedded, errors, callsToday: budget.calls };
+    return { enabled: true, model: config.model, cached, embedded, errors, callsToday: budget.calls, dailyBudget: config.dailyBudget };
 }
 
 /**

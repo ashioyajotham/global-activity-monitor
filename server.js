@@ -190,7 +190,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
 
     let latest = db.getState('latest', { situations: [], health: { status: 'bootstrap', sources: [] }, recordedAt: null });
     let news = [], newsHealth = { status: 'bootstrap' }, newsFetchedAt = null, fetchingNews = null, discovering = null;
-    let wss = null, lastTriage = { enabled: !!llmConfig().apiKey, model: llmConfig().model };
+    let wss = null;
 
     function envelope() {
         const timestamp = now();
@@ -202,6 +202,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
         })).map(s => ({ ...s, status: s.evidenceState === 'confirmed' ? s.status : 'developing' }));
 
         const providers = summarizeProviders(latest.health?.sources);
+        const lastTriage = latest.health?.triage || { enabled: false };
         return {
             activities,
             count: activities.length,
@@ -260,7 +261,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
                             ...(crisis.sources || []),
                             { id: 'rss', status: newsHealth.status === 'ok' ? 'ok' : newsHealth.status, ...newsHealth },
                         ];
-                        latest = { situations: fastResult.situations, health: { status: 'ok', sources: fastSources }, recordedAt: fastTs };
+                        latest = { situations: fastResult.situations, health: { status: 'ok', sources: fastSources, audit: fastResult.audit }, recordedAt: fastTs };
                         broadcast({ type: 'activities_update', ...envelope() });
                         broadcast({ type: 'news_update', items: filteredNews(), replace: true, health: newsHealth, lastFetch: newsFetchedAt });
                     }
@@ -291,7 +292,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
                 }
 
                 const raw = [...(crisis.events || []), ...gdelt.events, ...news];
-                lastTriage = await triageImpl(raw, { db, normalizeArticle, now });
+                const triage = await triageImpl(raw, { db, normalizeArticle, now });
 
                 if (geocodingEnabled()) {
                     for (const item of raw) {
@@ -318,9 +319,9 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
                     countryBaselines: db.getCountryBaselines(timestamp, 30),
                     embeddingsById,
                 });
-                lastTriage = { ...lastTriage, embeddings: embedStats };
+
                 const alerts = advanceAlerts(result.situations, db.getState('alertState', {}), { successful: coreHealthy, now: timestamp });
-                const health = { status: status === 'live' ? 'ok' : status, sources };
+                const health = { status: status === 'live' ? 'ok' : status, sources, audit: result.audit, triage: { ...triage, embeddings: embedStats } };
                 db.storeCycle(result, health, alerts.state, alerts.alerts, timestamp, gdelt.providerResponses || []);
                 latest = { situations: result.situations, health, recordedAt: timestamp };
 
@@ -345,6 +346,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
     app.get('/api/health', (_, res) => res.json({
         status: envelope().source,
         pipelineVersion: VERSION,
+        audit: latest.health.audit, triage: latest.health.triage,
         uptime: process.uptime(),
         lastFetch: latest.recordedAt,
         providers: summarizeProviders(latest.health?.sources),
