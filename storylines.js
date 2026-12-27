@@ -16,7 +16,7 @@ function updateTitle(title) {
 
 function focus(title) {
     const update = updateTitle(title);
-    const lead = update.split(/\s+while\s+|;\s+/i, 1)[0];
+    const lead = update.split(/\s+while\s+|;\s+|\s+as\s+(?=[^.;]{0,60}\b(?:toll|casualties|deaths|clashes)\b)/i, 1)[0];
     return /\b(?:targets?|targeted|attacks?|attacked|strikes?|airstrikes?|kills?|killed|bombs?|bombed|hits?|hit|shells?|shelled)\b/i.test(lead)
         && extractCountries(lead).some(c => !c.isMaritime) ? lead : update;
 }
@@ -26,10 +26,10 @@ function describe(s) {
     const country = code && code !== 'OC' ? lookupCountry(code) : null;
     const title = focus(s.headline || '');
     const named = extractCountries(title).filter(c => !c.isMaritime);
-    const codes = new Set(named.map(c => c.code));
+    const codes = new Set(s.participants ?? named.map(c => c.code));
     if (country) codes.add(country.code);
     // Use explicit participants only when title/location leave a missing party.
-    if (codes.size < 2) {
+    if (codes.size < 2 && !s.participants) {
         for (const name of s.parties || []) {
             const actor = lookupCountry(name) || lookupCountry(name.replace(/\s+(navy|army|government|air force|armed forces)$/i, ''));
             if (actor && !actor.isMaritime) codes.add(actor.code);
@@ -38,11 +38,11 @@ function describe(s) {
     const target = title.match(/\b(?:against|off (?:the )?coast of|off|sanctions on|strikes? on|action in)\s+([A-Z][\w.-]*(?: [A-Z][\w.-]*){0,2})/i);
     const destination = target && extractCountries(target[1]).find(c => !c.isMaritime && codes.has(c.code));
     const theater = country || destination || (codes.size === 1 && lookupCountry([...codes][0]));
-    s.theater = theater ? { code: theater.code, name: theater.name } : null;
+    s.theater = theater && (country || destination || !s.participants) ? { code: theater.code, name: theater.name } : null;
     if (s.confidence === 'authoritative' || unrelated.test(s.headline || title)) return null;
     if (!security.has(s.type) && !(statecraft.has(s.type) && related.test(title))) return null;
     if (codes.size === 1 && theater) {
-        const actors = extractActors([title, ...(s.parties || [])].join(' '));
+        const actors = extractActors(s.participants ? title : [title, ...(s.parties || [])].join(' '));
         if (actors.length !== 1) return null;
         return { key: 'actor/' + theater.code + '/' + actors[0],
             label: theater.name + ' · ' + actors[0], countries: [theater.code] };
@@ -75,17 +75,18 @@ function attachStorylines(items, previous, now) {
     const descriptors = items.map(describe);
     const anchors = new Map();
     function signature(s) {
-        if (s.type !== 'Armed Conflict' || !s.theater) return null;
+        if (s.type !== 'Armed Conflict') return null;
         const title = focus(s.headline || '');
         const actors = extractActors(title);
         const action = title.match(/\b(chief of staff|military commander|senior commander|political leader)\b/i);
         if (actors.length !== 1 || !action || !/\b(?:kills?|killed|targeted|targets?|assassinated)\b/i.test(title)) return null;
-        return [s.theater.code, actors[0], action[0].toLowerCase()].join('/');
+        // A role and an actor can link coverage, never supply missing coordinates.
+        return actors[0] + '/' + (/political/i.test(action[0]) ? 'political' : 'military');
     }
     const signatures = items.map(signature);
     descriptors.forEach((d, i) => {
         const key = signatures[i];
-        if (!key || d?.countries.length !== 2) return;
+        if (!key || !items[i].theater || d?.countries.length !== 2) return;
         if (!anchors.has(key)) anchors.set(key, new Map());
         const candidates = anchors.get(key);
         if (!candidates.has(d.key)) candidates.set(d.key, { descriptor: d, times: [] });
@@ -96,11 +97,11 @@ function attachStorylines(items, previous, now) {
         delete s.storyline;
         let descriptor = descriptors[i];
         const matches = anchors.get(signatures[i]);
-        if (descriptor?.countries.length === 1 && matches?.size === 1) {
-            const match = matches.values().next().value;
-            if (match.times.some(t => Math.abs(t - Date.parse(s.newestEvidenceAt)) <= 6 * hour)) {
-                descriptor = match.descriptor;
-            }
+        if (descriptor?.countries.length === 1 && matches) {
+            const candidates = [...matches.values()].filter(match =>
+                match.descriptor.countries.includes(descriptor.countries[0]) &&
+                match.times.some(t => Math.abs(t - Date.parse(s.newestEvidenceAt)) <= 6 * hour));
+            if (candidates.length === 1) descriptor = candidates[0].descriptor;
         }
         if (!descriptor) continue;
         if (!groups.has(descriptor.key)) groups.set(descriptor.key, { ...descriptor, members: [] });
@@ -135,4 +136,4 @@ function attachStorylines(items, previous, now) {
     return items;
 }
 
-module.exports = { attachStorylines, updateTitle };
+module.exports = { attachStorylines, updateTitle, focus };

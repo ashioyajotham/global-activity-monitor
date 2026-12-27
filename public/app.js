@@ -804,7 +804,7 @@
         ${phrase ? `<blockquote>${escapeHtml(phrase)}</blockquote>` : ''}
         <div>${escapeHtml(reason)}</div>
         ${eventDetails(c.event)}
-        <div>Pin · ${escapeHtml([audit.place, audit.locationSource, audit.precision].filter(Boolean).join(' · '))}</div>
+        <div>Pin · ${escapeHtml([audit.place, audit.locationSource, audit.precision, audit.locationReason].filter(Boolean).join(' · '))}</div>
         ${audit.gemini ? `<div class="${audit.rules !== audit.gemini ? 'audit-diff' : ''}">Rules · ${escapeHtml(audit.rules)}<br>Gemini (${escapeHtml(audit.modelRoute)}) · ${escapeHtml(audit.gemini)}</div>` : ''}
       </section>`;
     }).join('');
