@@ -9,10 +9,22 @@ const related = /\b(?:military|naval|warships?|invasion|missiles?|air ?strikes?|
 const unrelated = /\b(?:drug[s]?|cocaine|smuggling|trafficking|piracy|rescue drill|joint exercises?|training exercises?|fishing rights|trade (?:deal|agreement)|tariffs?)\b/i;
 const hour = 3600000;
 
+// A live-blog heading can describe a wider conflict than the update below it.
+function updateTitle(title) {
+    return title.replace(/^[^:]{0,80}\blive(?: updates?)?\s*:\s*(?=.{15})/i, '').trim();
+}
+
+function focus(title) {
+    const update = updateTitle(title);
+    const lead = update.split(/\s+while\s+|;\s+/i, 1)[0];
+    return /\b(?:targets?|targeted|attacks?|attacked|strikes?|airstrikes?|kills?|killed|bombs?|bombed|hits?|hit|shells?|shelled)\b/i.test(lead)
+        && extractCountries(lead).some(c => !c.isMaritime) ? lead : update;
+}
+
 function describe(s) {
     const code = s.locationKey?.split(':')[0];
     const country = code && code !== 'OC' ? lookupCountry(code) : null;
-    const title = s.headline || '';
+    const title = focus(s.headline || '');
     const named = extractCountries(title).filter(c => !c.isMaritime);
     const codes = new Set(named.map(c => c.code));
     if (country) codes.add(country.code);
@@ -27,7 +39,7 @@ function describe(s) {
     const destination = target && extractCountries(target[1]).find(c => !c.isMaritime && codes.has(c.code));
     const theater = country || destination || (codes.size === 1 && lookupCountry([...codes][0]));
     s.theater = theater ? { code: theater.code, name: theater.name } : null;
-    if (s.confidence === 'authoritative' || unrelated.test(title)) return null;
+    if (s.confidence === 'authoritative' || unrelated.test(s.headline || title)) return null;
     if (!security.has(s.type) && !(statecraft.has(s.type) && related.test(title))) return null;
     if (codes.size === 1 && theater) {
         const actors = extractActors([title, ...(s.parties || [])].join(' '));
@@ -58,10 +70,38 @@ function attachStorylines(items, previous, now) {
         if (!(gap >= 0 && gap <= 48 * hour)) continue;
         if (!prior.has(story.key) || prior.get(story.key).lastChecked < old.lastChecked) prior.set(story.key, old);
     }
+    // Only direct bilateral matches may anchor a local report. Never chain
+    // inferences, or infer a foreign participant from geography alone.
+    const descriptors = items.map(describe);
+    const anchors = new Map();
+    function signature(s) {
+        if (s.type !== 'Armed Conflict' || !s.theater) return null;
+        const title = focus(s.headline || '');
+        const actors = extractActors(title);
+        const action = title.match(/\b(chief of staff|military commander|senior commander|political leader)\b/i);
+        if (actors.length !== 1 || !action || !/\b(?:kills?|killed|targeted|targets?|assassinated)\b/i.test(title)) return null;
+        return [s.theater.code, actors[0], action[0].toLowerCase()].join('/');
+    }
+    const signatures = items.map(signature);
+    descriptors.forEach((d, i) => {
+        const key = signatures[i];
+        if (!key || d?.countries.length !== 2) return;
+        if (!anchors.has(key)) anchors.set(key, new Map());
+        const candidates = anchors.get(key);
+        if (!candidates.has(d.key)) candidates.set(d.key, { descriptor: d, times: [] });
+        candidates.get(d.key).times.push(Date.parse(items[i].newestEvidenceAt));
+    });
     const groups = new Map();
-    for (const s of items) {
+    for (const [i, s] of items.entries()) {
         delete s.storyline;
-        const descriptor = describe(s);
+        let descriptor = descriptors[i];
+        const matches = anchors.get(signatures[i]);
+        if (descriptor?.countries.length === 1 && matches?.size === 1) {
+            const match = matches.values().next().value;
+            if (match.times.some(t => Math.abs(t - Date.parse(s.newestEvidenceAt)) <= 6 * hour)) {
+                descriptor = match.descriptor;
+            }
+        }
         if (!descriptor) continue;
         if (!groups.has(descriptor.key)) groups.set(descriptor.key, { ...descriptor, members: [] });
         groups.get(descriptor.key).members.push(s);
@@ -95,4 +135,4 @@ function attachStorylines(items, previous, now) {
     return items;
 }
 
-module.exports = { attachStorylines };
+module.exports = { attachStorylines, updateTitle };
