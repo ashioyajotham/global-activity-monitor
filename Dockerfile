@@ -10,6 +10,7 @@ RUN apk add --no-cache ca-certificates su-exec && mkdir -p /data && chown -R nod
 WORKDIR /app
 COPY --from=builder /app/node_modules ./node_modules
 COPY --chown=node:node LICENSE NOTICE package.json server.js pipeline.js storylines.js event-evidence.js event-record.js discovery.js feeds.js crisis-feeds.js llm-triage.js embeddings.js geo-engine.js geocoding.js countries-data.js db.js index.html ./
+COPY --chown=node:node scripts/claim-shadow.js scripts/link-claims.js scripts/score-claims.js scripts/compare-scan.js ./scripts/
 COPY --chown=node:node data ./data
 COPY --chown=node:node public ./public
 
