@@ -2,7 +2,7 @@
 
 // Offline only. No imports from the server, database or enrichment clients.
 const { createHash } = require('node:crypto');
-const { normalizeArticle, classify } = require('../pipeline');
+const { normalizeArticle, classify, patterns } = require('../pipeline');
 const { extractRecord, contextOnly, retrospectiveCue } = require('../event-record');
 const { actorMentions, extractCountries } = require('../countries-data');
 const { policyMeasure, humanitarianEvidence } = require('../event-evidence');
@@ -10,7 +10,15 @@ const { updateTitle } = require('../storylines');
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const actions = [
+    ['threat', /\bthreaten(?:s|ed)?\s+(?:(?:a|an|to|military|full.scale)\s+){0,3}(?:invade|invasion|attack|strike|intervention|action)\b/i],
+    ['deployment', /\b(?:deploy(?:s|ed|ing)?\s+(?:\d[\d,]*\s+)?(?:troops|forces|warships|soldiers)|(?:troops|forces|warships|soldiers)\s+(?:(?:have been|were|are)\s+)?deployed)\b/i],
+    ['invasion', /\b(?:invades|invaded|(?:launch(?:es|ed)?|begins?|began|starts?|started)\s+(?:(?:a|an|the|full.scale|ground)\s+)*invasion|invasion (?:begins|began|underway))\b/i],
+    ['operation', /\b(?:military deployment|missile test|(?:fighter jets?|aircraft) (?:intercepted|downed)|military exercises?)\b/i],
+    ['disaster', /\b(?:earthquake|hurricane|typhoon|wildfire|cyclone|tsunami)\b/i],
+    ['protest', /\bgeneral strike\b/i],
+    ['accusation', /\b(?:accuses?|accused|condemns?|condemned|expels?|summons?)\b/i],
     ['negotiation', /\b(?:ceasefire|peace) talks\b/i],
+    ['diplomacy', patterns.diplomaticHeadline],
     ['naval', /\b(?:warships?|naval vessels?)\b/i],
     ['death-toll', /\bdeath toll\b/i],
     ['kill', /\b(?:kills?|killed)\b/i],
@@ -40,7 +48,7 @@ function scopes(article) {
         const original = article[source] || '';
         const input = source === 'title' ? updateTitle(original) : original;
         const base = original.length - input.length;
-        const boundary = /;\s+|,?\s+(?:while|whereas|meanwhile,?|but|and|as)\s+|(?<=[!?])\s+|(?<!\b[A-Z]\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMrs\.)(?<=\.)\s+(?=[A-Z])/g;
+        const boundary = /;\s+|,?\s+(?:while|whereas|meanwhile,?|but|and|as|after)\s+|(?<=[!?])\s+|(?<!\b[A-Z]\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMrs\.)(?<=\.)\s+(?=[A-Z])/g;
         let cursor = 0;
         function add(end) {
             const part = input.slice(cursor, end);
@@ -50,7 +58,7 @@ function scopes(article) {
             result.push({ source, start, end: start + text.length, text });
         }
         for (const m of input.matchAll(boundary)) {
-            if (/\b(?:and|as)\b/i.test(m[0])) {
+            if (/\b(?:and|as|after)\b/i.test(m[0])) {
                 // Keep noun lists intact. Split coordinated events only when
                 // both sides independently name an action and geography.
                 const left = input.slice(cursor, m.index);
@@ -76,15 +84,33 @@ function extractScope(article, scope, revision) {
 
     // Reuse context cues without taking the existing classifier's decision as input.
     const context = extractRecord({ title }, { engine: 'rules', relevance: 'relevant' });
+    // Distinguish an observed statement from the operation it describes.
+    const statement = title.match(/\b(?:consider(?:s|ing|ed)?|review(?:s|ing|ed)?|weigh(?:s|ing|ed)?)\s+(?:deploy(?:ing|ment)|sending troops|invading|launching|attacking)\b/i);
+    const warning = title.match(/\b(?:warns?|warned|threatens?|threatened)\b[^.!?]{0,50}\b(?:invade|invasion|attack|strike|airstrikes?|deploy|use force|military action)\b/i);
+    const speech = statement || warning;
+    if (speech && context.development === 'unknown' && !/\b(?:may|might|could|would|if|will)\b/i.test(title.slice(0, speech.index))) {
+        context.development = statement ? 'review' : /^threat/i.test(warning[0]) ? 'threat' : 'warning';
+        context.evidence.push({ field: 'development', start: speech.index, text: speech[0] });
+    }
     const history = retrospectiveCue(title) || title.match(/^(?:a|one|two|three|\d+) years? ago\b/i);
     if (history && context.temporality !== 'historical') {
         context.temporality = 'historical';
         context.evidence = context.evidence.filter(e => e.field !== 'temporality');
         cite('temporality', history.index, history.index + history[0].length);
     }
-    for (const e of context.evidence) cite(e.field, e.start, e.start + e.text.length);
     const cue = context.evidence.find(e => e.field === 'development');
-    const planned = ['review', 'warning', 'resolution'].includes(context.development);
+    const hypothetical = context.evidence.find(e => e.field === 'temporality');
+    if (cue && ['warning', 'review', 'threat'].includes(context.development) &&
+        context.temporality === 'hypothetical' && hypothetical?.start > cue.start &&
+        !/\b(?:could|might|may|would|if|will)\b/i.test(title.slice(0, cue.start))) {
+        context.temporality = 'current';
+        context.assertion = 'reported';
+        context.evidence = context.evidence.filter(e => e !== hypothetical);
+        cite('contemplated', hypothetical.start, hypothetical.start + hypothetical.text.length);
+    }
+    for (const e of context.evidence) cite(e.field, e.start, e.start + e.text.length);
+    const intention = title.match(/\b(?:plans? to|prepares? to|set to|will|to|planning to)\s+(?:launch |begin |send )?(?:(?:a|an|the|full.scale|military|be)\s+){0,2}(?:inva(?:de|sion)|deploy(?:ment|ed)?|strike|attack)\b/i);
+    const planned = ['review', 'warning', 'threat', 'resolution'].includes(context.development);
     const policy = policyMeasure(title);
     const relief = humanitarianEvidence(title, '');
     // No whole-report action or geography may leak across a boundary.
@@ -97,21 +123,43 @@ function extractScope(article, scope, revision) {
     };
     const match = actions.map(([kind, re]) => ({ kind, m: re.exec(title) }))
         .filter(x => x.m).sort((a,b) => a.m.index - b.m.index)[0] || fallback;
-    const action = planned ? context.development : match?.kind ?? null;
-    const offset = planned ? cue.start : match?.m.index;
-    const phrase = planned ? cue.text : match?.m[0];
+    const threat = context.development === 'threat' || match?.kind === 'threat';
+    const proposed = !planned && !threat && intention && (!match || intention.index <= match.m.index);
+    const action = planned ? context.development : proposed ? 'plan' : match?.kind ?? null;
+    const offset = planned ? cue.start : proposed ? intention.index : match?.m.index;
+    const phrase = planned ? cue.text : proposed ? intention[0] : match?.m[0];
     if (action) cite('action', offset, offset + phrase.length);
     const negation = title.match(/\b(?:denied|denies|refuted|did not|didn't|never)\b/i);
     if (negation && context.assertion === 'reported') {
         context.assertion = 'denied';
         cite('assertion', negation.index, negation.index + negation[0].length);
     }
+    const signals = {};
+    function signal(name, re) {
+        const m = title.match(re);
+        if (!m) return;
+        signals[name] = true;
+        cite('signals.' + name, m.index, m.index + m[0].length);
+    }
+    for (const key of ['nonConflictIncident', 'metaphorDisaster', 'sports', 'entertainment', 'corporate',
+        'historical', 'hypotheticalHeadline', 'opinion', 'opinionTitle', 'insurgencyContext']) signal(key, patterns[key]);
+    signal('conditionalStatement', /\b(?:could|would|might|may|if|will)\s+(?:also\s+)?(?:warn|threaten|consider|review|announce|plan)\b/i);
+    signal('conditional', /\b(?:could|would|might|may|if|possible|potential|risk of|rumou?rs? of|unconfirmed)\b/i);
+    signal('military', /\b(?:military|soldiers?|troops|navy|air ?strikes?|missiles?|armed forces|invasion|invade|warships?|shelling|artillery|drone strikes?|gunfire|bombardment)\b/i);
+    signal('armedStrike', /\b(?:strike|strikes|attack|attacks)\s+(?:near|in|on|against|hits?|kills?|injures?|wounds?)\b/i);
+    signal('violent', /\b(?:violent|violence|riots?|clashes|injured|wounded)\b/i);
+    signal('extreme', /\b(?:catastrophic|mass displacement|mass casualties|famine declared|widespread devastation|sustained shelling)\b/i);
+    signal('exercise', /\b(?:exercise|drill|simulation|wargame)s?\b/i);
+    signal('hazard', /\b(?:mudslides?|landslides?|hurricanes?|earthquakes?|typhoons?|flood(?:ing|s)?|wildfires?|cyclones?|tsunami)\b/i);
+    signal('plannedOperation', /\b(?:plans?|prepares?|scheduled|proposed|proposes?|expected|will|considering|promises?)\b[^.!?]{0,45}\b(?:launch|attack|strike|deployment|deploy|invade|invasion|military action)\b/i);
+    signal('policy', /\b(?:sanctions?|embargo)\b/i);
+    signal('negative', /\b(?:no|not|never|without)\s+(?:(?:any|a|an|new|confirmed|military|reports? of)\s+){0,3}(?:invasion|attacks?|deployment|airstrikes?|troops|strikes?)\b/i);
     const blocked = contextOnly(context);
     const actors = [], targets = [];
     let quantity = null, qualifier = null, outcome = null;
     const mentions = extractCountries(title, { mentions: true });
     const organizations = actorMentions(title);
-    if (action && !blocked && !planned) {
+    if (action && !blocked && !planned && !proposed && !threat) {
         const before = title.slice(0, offset);
         const subject = organizations.find(x => x.end <= offset && !title.slice(x.end, offset).trim());
         const state = mentions.find(c => c.endIndex <= offset && !title.slice(c.endIndex, offset).trim());
@@ -137,6 +185,19 @@ function extractScope(article, scope, revision) {
             qualifier = limit?.toLowerCase() || null;
             cite('quantity', end - count.length - (limit ? limit.length + 1 : 0), end);
         }
+        // A number before the outcome must not be a weapon model (F-16)
+        // or the tail of a decimal. Keep the qualifier in the cited span.
+        if (!casualty) {
+            const passive = title.match(/(?<![\w.,-])((?:(at least|more than|up to|about)\s+)?(\d{1,3}(?:,\d{3})+|\d+))\s+(?:(?:soldiers|people|civilians|children|fighters|troops)\s+)?(?:(?:were|are|reported)\s+)?(killed|wounded|injured)\b/i);
+            if (passive) {
+                quantity = Number(passive[3].replaceAll(',', ''));
+                qualifier = passive[2]?.toLowerCase() ?? null;
+                outcome = /^killed$/i.test(passive[4]) ? 'killed' : 'injured';
+                const end = passive.index + passive[0].length;
+                cite('quantity', passive.index, passive.index + passive[1].length);
+                cite('outcome', end - passive[4].length, end);
+            }
+        }
         const victimStart = casualty ? casualty.index + casualty[0].length : offset + phrase.length;
         const victim = title.slice(victimStart).match(/^\s+((?:[\p{L}-]+\s+){0,2}(?:soldiers?|civilians?|people|children|fighters?|troops?|police|officers?))\b/iu);
         if (victim && (casualty || ['kill','injure'].includes(action)) && !/^(?:in|near|at|by|on)\b/i.test(victim[1])) {
@@ -157,11 +218,11 @@ function extractScope(article, scope, revision) {
         if (!c.isDemonym && last && last.endIndex < c.firstIndex &&
             /^\s+and\s+$/i.test(title.slice(last.endIndex, c.firstIndex))) places.push(c);
     }
-    if (!places.length && !blocked && !planned) {
+    if (!places.length && !blocked && !planned && !proposed && !threat) {
         for (const c of mentions) {
             if (c.isDemonym) continue;
             const prefix = title.slice(0, c.firstIndex);
-            if (/\b(?:hit|hits|struck|strikes?|strike on|attacks on)\s+$/i.test(prefix) ||
+            if (/\b(?:hit|hits|struck|strikes?|strike on|attacks on|invades|invaded|invasion of)\s+$/i.test(prefix) ||
                 (c.firstIndex === 0 && ((action === 'protest' && c.specificity > 1) || ['evacuate','flood'].includes(action) ||
                     /^\s+(?:landslides?|mudslides?|earthquake|floods?|wildfires?|typhoon)\b/i.test(title.slice(c.endIndex))))) places.push(c);
         }
@@ -194,13 +255,13 @@ function extractScope(article, scope, revision) {
             person: person?.[1] ?? null },
         sourceUrl: article.url,
         brief,
-        schema: 2, extractor: 'shadow-2', reportId: article.id, revision, claimId, scope,
+        signals, schema: 2, extractor: 'shadow-4', reportId: article.id, revision, claimId, scope,
         action, actors, targets, quantity, qualifier, outcome, occurred: null, publishedAt: article.publishedAt,
         venue: place ? { status: 'resolved', code: place.code, name: place.matchedTerm, local: place.specificity > 1 }
             : { status: places.length ? 'ambiguous' : 'unreported' },
         assertion: action || blocked ? context.assertion : 'unknown',
         temporality: action || blocked ? context.temporality : 'unknown',
-        development: context.development, impact: action && !blocked ? context.impact : 'unknown',
+        development: context.development, impact: action && !blocked && !planned && !proposed && !threat ? context.impact : 'unknown',
         defaults: ['assertion','temporality'].filter(f => context[f] !== 'unknown' &&
             (action || blocked) && !evidence.some(e => e.field === f)),
         candidate: Boolean(action && !blocked && context.development !== 'resolution'), evidence
