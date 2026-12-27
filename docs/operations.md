@@ -68,3 +68,11 @@ The image binds to `0.0.0.0` inside the container and defaults to `/data/monitor
 The [gazetteer builder](../scripts/build-gazetteer.js) compacts the [GeoNames cities15000 dataset](https://www.geonames.org/export/) into a local place index and copies [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/) country boundaries from [world-atlas](https://github.com/topojson/world-atlas). GeoNames provides its data under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Natural Earth map data is public domain. Rebuilding requires internet access and `unzip`. The checked-in data is enough to start the server.
 
 [RSS feeds](../feeds.js), [GDELT queries](../discovery.js) and [agency feeds](../crisis-feeds.js) provide reports and observations. Follow each source's links for original context and terms. The UI loads D3, TopoJSON and web fonts externally.
+
+### Checking cache continuity
+
+The initial RSS and agency pass displays PRELIMINARY while the full scan runs. Inspect the telemetry menu after completion. Hits, misses, fresh results and errors are per scan. UTC attempts count outbound batches, including failed attempts. They are local budget counters, not token counts or a billing statement. A miss can remain unprocessed if a request fails or the budget is exhausted.
+
+Compare `cacheSince` in `/api/health` before and after a restart against the same service. The marker is written on first startup with this version. A changed value suggests a different or reset database. An unchanged value alone does not prove a hit. Check actual hits on repeated eligible reports. Snapshot builds and the live API have separate storage. Back the server's DB_PATH directory with persistent storage to retain decisions and daily limits across replacement instances.
+
+The first deployment starts a new cache namespace. Old entries remain in SQLite. Triage keys hash the single-report prompt, including article ID, publisher, normalized title, the first 260 snippet characters and instructions. Embeddings use article ID, task, dimension and the 600-character model input. Both are scoped by model. Removing the API key keeps the rules path available.

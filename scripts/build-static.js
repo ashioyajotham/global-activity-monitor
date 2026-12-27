@@ -16,7 +16,7 @@ const db = require('../db');
 const { fetchAllNews } = require('../feeds');
 const { fetchCrisisFeeds } = require('../crisis-feeds');
 const { fetchGdelt, summarizeProviders } = require('../server');
-const { triageRawItems, getConfig: llmConfig } = require('../llm-triage');
+const { triageRawItems, triageKey, getConfig: llmConfig } = require('../llm-triage');
 const { embedArticles } = require('../embeddings');
 const { geocodePlace, isEnabled: geocodingEnabled } = require('../geocoding');
 const { runPipeline, advanceAlerts, rankNews, classify, normalizeArticle, deduplicate, VERSION } = require('../pipeline');
@@ -127,7 +127,7 @@ async function main() {
         db.storeCycle(result, health, alerts.state, alerts.alerts, timestamp, gdeltResult.providerResponses || []);
 
         const cfg = llmConfig();
-        const triageLookup = cfg.apiKey ? (id => db.getCachedTriage(id, cfg.model)) : null;
+        const triageLookup = cfg.apiKey ? ((_, article) => db.getCachedTriage(triageKey(article), cfg.model)) : null;
         const rankedNews = rankNews(newsResult.items || [], result.situations, timestamp, { triageLookup }).slice(0, 100);
         const escalations = db.getAlerts(50);
 

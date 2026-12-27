@@ -4,12 +4,13 @@
  * llm-triage.js — Optional Batched Structured LLM Triage (Gemini API)
  *
  * Runs fail-open on uncached news articles (RSS / GDELT DOC), caching every
- * decision permanently in SQLite (`llm_triage_cache`) by (article_id, model).
+ * decision in SQLite by article revision, prompt and model.
  *
  * When GEMINI_API_KEY is unset or an API call fails, the pipeline falls back
  * transparently to the deterministic Phase 1 rules in pipeline.js.
  */
 
+const { createHash } = require('node:crypto');
 const { cleanEvent, prompt: eventPrompt } = require('./event-record');
 const { grounded } = require('./event-evidence');
 const { lookupCountry } = require('./countries-data');
@@ -130,6 +131,11 @@ function validateEntry(entry) {
     };
 }
 
+// Hash the exact single-report prompt, including the instructions and truncation.
+function triageKey(article) {
+    return createHash('sha256').update(buildPrompt([article])).digest('hex');
+}
+
 async function callGeminiBatch(batch, config, fetchImpl = fetch) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
     const ctrl = new AbortController();
@@ -167,7 +173,7 @@ async function callGeminiBatch(batch, config, fetchImpl = fetch) {
 
 /**
  * Enriches raw items in-place with `_triage` when GEMINI_API_KEY is configured.
- * Uses SQLite cache so each article is triaged at most once per model.
+ * Reuse matching decisions across scans of the same database.
  */
 async function triageRawItems(rawItems, { db, normalizeArticle, fetchImpl = fetch, now = () => new Date().toISOString() } = {}) {
     const config = getConfig();
@@ -200,7 +206,7 @@ async function triageRawItems(rawItems, { db, normalizeArticle, fetchImpl = fetc
         if (itemById.has(normalized.id)) continue;
         itemById.set(normalized.id, raw);
 
-        const hit = db.getCachedTriage(normalized.id, config.model);
+        const hit = db.getCachedTriage(triageKey(normalized), config.model);
         if (hit && grounded(hit, normalized)) {
             raw._route = 'cache';
             raw._triage = { ...hit, model: config.model };
@@ -228,12 +234,13 @@ async function triageRawItems(rawItems, { db, normalizeArticle, fetchImpl = fetc
         await Promise.all(wave.map(async batch => {
             if (aborted) return;
             try {
-                const results = await callGeminiBatch(batch, config, fetchImpl);
                 budget.calls++;
                 db.setState('llmTriageBudget', budget);
+                const results = await callGeminiBatch(batch, config, fetchImpl);
+                const keys = new Map(batch.map(a => [a.id, triageKey(a)]));
                 for (const a of batch) itemById.get(a.id)._route = 'missing or invalid response';
                 for (const entry of results) {
-                    db.setCachedTriage(entry.id, config.model, entry, timestamp);
+                    db.setCachedTriage(keys.get(entry.id), config.model, entry, timestamp);
                     const raw = itemById.get(entry.id);
                     raw._route = 'fresh';
                     if (raw) raw._triage = { ...entry, model: config.model };
@@ -251,7 +258,7 @@ async function triageRawItems(rawItems, { db, normalizeArticle, fetchImpl = fetc
     if (aborted) for (const raw of itemById.values()) {
         if (raw._route === 'budget exhausted') raw._route = 'requests stopped';
     }
-    return { enabled: true, model: config.model, cached, triaged, errors, callsToday: budget.calls, dailyBudget: config.dailyBudget };
+    return { enabled: true, model: config.model, cached, misses: toTriage.length, triaged, errors, callsToday: budget.calls, dailyBudget: config.dailyBudget };
 }
 
 module.exports = {
@@ -261,5 +268,5 @@ module.exports = {
     buildPrompt,
     validateEntry,
     callGeminiBatch,
-    triageRawItems,
+    triageKey, triageRawItems,
 };

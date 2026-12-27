@@ -377,6 +377,9 @@
     if (useStaticSnapshot) {
       label = wsConnected ? 'SNAPSHOT · SYNCING' : `SNAPSHOT · ${relativeTime(env?.lastFetch)}`;
       dotClass = 'snapshot';
+    } else if (src === 'live' && env?.health?.preliminary) {
+      label = 'PRELIMINARY';
+      dotClass = 'partial';
     } else if (src === 'live') {
       label = wsConnected ? 'LIVE · WS' : 'LIVE · POLL';
       dotClass = '';
@@ -412,6 +415,7 @@
       <dt>RSS Feeds</dt><dd>${escapeHtml(rssStr)}</dd>
       <dt>Crisis Agencies</dt><dd>${escapeHtml(crisisStr)}</dd>
       <dt>GDELT GKG</dt><dd>${escapeHtml(gdeltStr)}</dd>
+      ${env?.health?.cacheSince ? `<dt>Cache tracked since</dt><dd>${escapeHtml(env.health.cacheSince)}</dd>` : ''}
       <dt>Classifier</dt><dd>${escapeHtml(classifierStr)}</dd>
       ${auditTelemetry(env?.health?.audit, triage)}
       <dt>Situations</dt><dd>${state.activities.length} active</dd>
@@ -763,10 +767,12 @@
     ];
     for (const [route, count] of Object.entries(a.routes || {})) rows.push(row(route, count));
     if (triage.enabled) {
-      rows.push(row('Cache hits / fresh', `${triage.cached ?? 0} / ${triage.triaged ?? 0}`));
+
       for (const [name, stats] of [['Triage', triage], ['Embedding', triage.embeddings]]) {
         if (stats?.callsToday == null) continue;
-        rows.push(row(name + ' calls · UTC', `${stats.callsToday} / ${stats.dailyBudget ?? '—'}`),
+        rows.push(row(name + ' hits / misses', `${stats.cached ?? 0} / ${stats.misses ?? '—'}`),
+          row(name + ' fresh', stats.triaged ?? stats.embedded ?? 0),
+          row(name + ' attempts · UTC', `${stats.callsToday} / ${stats.dailyBudget ?? '—'}`),
           row(name + ' errors · scan', stats.errors ?? 0));
       }
     }

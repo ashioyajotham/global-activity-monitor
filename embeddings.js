@@ -9,6 +9,16 @@
  *   or an embedding call fails.
  */
 
+const { createHash } = require('node:crypto');
+
+function embeddingText(a) {
+    return `${a.title}. ${a.triage?.summary || a.snippet || ''}`.slice(0, 600);
+}
+
+function embeddingKey(a, dim) {
+    return createHash('sha256').update(JSON.stringify([a.id, 'CLUSTERING', dim, embeddingText(a)])).digest('hex');
+}
+
 function getEmbeddingConfig() {
     return {
         apiKey: process.env.GEMINI_API_KEY || '',
@@ -61,7 +71,7 @@ async function callGeminiEmbeddingsBatch(articles, config, fetchImpl = fetch) {
         taskType: 'CLUSTERING',
         outputDimensionality: config.dim,
         content: {
-            parts: [{ text: `${a.title}. ${a.triage?.summary || a.snippet || ''}`.slice(0, 600) }],
+            parts: [{ text: embeddingText(a) }],
         },
     }));
 
@@ -109,7 +119,7 @@ async function embedArticles(articles, { db, fetchImpl = fetch, now = () => new 
 
     for (const a of articles) {
         if (a.geoOnly || a.classification?.relevance !== 'relevant') continue;
-        const hit = db.getCachedEmbedding(a.id, config.model);
+        const hit = db.getCachedEmbedding(embeddingKey(a, config.dim), config.model);
         if (hit) {
             a.embedding = blobToVector(hit);
             cached++;
@@ -125,14 +135,14 @@ async function embedArticles(articles, { db, fetchImpl = fetch, now = () => new 
         if (budget.calls >= config.dailyBudget) break;
         const batch = missing.slice(i, i + config.batchSize);
         try {
-            const vectors = await callGeminiEmbeddingsBatch(batch, config, fetchImpl);
             budget.calls++;
             db.setState('embeddingBudget', budget);
+            const vectors = await callGeminiEmbeddingsBatch(batch, config, fetchImpl);
             for (let j = 0; j < batch.length; j++) {
                 const vec = vectors[j];
                 if (!vec) continue;
                 batch[j].embedding = vec;
-                db.setCachedEmbedding(batch[j].id, config.model, vec.length, vectorToBlob(vec), timestamp);
+                db.setCachedEmbedding(embeddingKey(batch[j], config.dim), config.model, vec.length, vectorToBlob(vec), timestamp);
                 embedded++;
             }
         } catch (err) {
@@ -142,7 +152,7 @@ async function embedArticles(articles, { db, fetchImpl = fetch, now = () => new 
         }
     }
 
-    return { enabled: true, model: config.model, cached, embedded, errors, callsToday: budget.calls, dailyBudget: config.dailyBudget };
+    return { enabled: true, model: config.model, cached, misses: missing.length, embedded, errors, callsToday: budget.calls, dailyBudget: config.dailyBudget };
 }
 
 /**

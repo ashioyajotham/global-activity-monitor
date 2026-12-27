@@ -21,7 +21,7 @@ const http = require('node:http');
 const { timingSafeEqual, createHash } = require('node:crypto');
 const { fetchAllNews } = require('./feeds');
 const { fetchCrisisFeeds } = require('./crisis-feeds');
-const { triageRawItems, getConfig: llmConfig } = require('./llm-triage');
+const { triageRawItems, triageKey, getConfig: llmConfig } = require('./llm-triage');
 const { embedArticles } = require('./embeddings');
 const { THEME_GROUPS, buildGeoQuery, buildDocQuery, parseGeoResponse, parseDocResponse } = require('./discovery');
 const { runPipeline, advanceAlerts, VERSION, WINDOW_MS, classify, normalizeArticle, deduplicate, rankNews } = require('./pipeline');
@@ -191,6 +191,8 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
     app.get('/favicon.ico', (_, res) => res.status(204).end());
     app.use('/assets', express.static(path.join(__dirname, 'public'), { dotfiles: 'deny', index: false }));
 
+    const cacheSince = db.getState('cacheSince') || now();
+    db.setState('cacheSince', cacheSince);
     let latest = db.getState('latest', { situations: [], health: { status: 'bootstrap', sources: [] }, recordedAt: null });
     let news = [], newsHealth = { status: 'bootstrap' }, newsFetchedAt = null, fetchingNews = null, discovering = null;
     let wss = null;
@@ -213,7 +215,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
             classifier: lastTriage.enabled ? `hybrid:${lastTriage.model}` : 'rules',
             source: !latest.recordedAt ? 'bootstrap' : stale ? 'stale' : latest.health.status === 'ok' ? 'live' : latest.health.status,
             lastFetch: latest.recordedAt,
-            health: { ...latest.health, stale, providers, news: newsHealth, triage: lastTriage },
+            health: { ...latest.health, cacheSince, stale, providers, news: newsHealth, triage: lastTriage },
         };
     }
 
@@ -223,7 +225,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
 
     function filteredNews() {
         const cfg = llmConfig();
-        const triageLookup = cfg.apiKey ? (id => db.getCachedTriage(id, cfg.model)) : null;
+        const triageLookup = cfg.apiKey ? ((_, article) => db.getCachedTriage(triageKey(article), cfg.model)) : null;
         return rankNews(news, latest.situations, now(), { triageLookup }).slice(0, 100);
     }
 
@@ -264,7 +266,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
                             ...(crisis.sources || []),
                             { id: 'rss', status: newsHealth.status === 'ok' ? 'ok' : newsHealth.status, ...newsHealth },
                         ];
-                        latest = { situations: fastResult.situations, health: { status: 'ok', sources: fastSources, audit: fastResult.audit }, recordedAt: fastTs };
+                        latest = { situations: fastResult.situations, health: { preliminary: true, status: 'ok', sources: fastSources, audit: fastResult.audit }, recordedAt: fastTs };
                         broadcast({ type: 'activities_update', ...envelope() });
                         broadcast({ type: 'news_update', items: filteredNews(), replace: true, health: newsHealth, lastFetch: newsFetchedAt });
                     }
@@ -349,7 +351,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
     app.get('/api/health', (_, res) => res.json({
         status: envelope().source,
         pipelineVersion: VERSION,
-        audit: latest.health.audit, triage: latest.health.triage,
+        cacheSince, preliminary: !!latest.health.preliminary, audit: latest.health.audit, triage: latest.health.triage,
         uptime: process.uptime(),
         lastFetch: latest.recordedAt,
         providers: summarizeProviders(latest.health?.sources),
