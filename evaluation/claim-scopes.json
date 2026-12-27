@@ -1,0 +1,35 @@
+[
+  {
+    "id": "roundup",
+    "title": "Israeli fire kills at least 4 people in Gaza, and other Mideast news",
+    "snippet": "Health officials say Israeli fire has killed at least four people in Gaza. Meanwhile, strikes in Yemen have killed at least six people. And Hezbollah in Lebanon has resumed protests in Beirut.",
+    "expected": [["kill","PS",4,true],["strike","YE",6,true],["protest","LB",null,true]]
+  },
+  {
+    "id": "denial",
+    "title": "Army denies airstrikes in Yemen while floods in Kenya kill 3 people",
+    "expected": [["strike","YE",null,false],["flood","KE",3,true]]
+  },
+  {
+    "id": "anniversary",
+    "title": "Iran: Victims without justice one year after protests",
+    "snippet": "A year ago, Iranians rose up in mass protests. Fresh protests erupt in Beirut today.",
+    "expected": [["protest",null,null,false],["protest","LB",null,true]]
+  },
+  {
+    "id": "distinct",
+    "title": "News live: Israel kills 4 civilians in Gaza and airstrikes in Yemen wound 9 people",
+    "expected": [["kill","PS",4,true],["strike","YE",9,true]]
+  },
+  {
+    "id": "review",
+    "title": "US to review potential military action against Cuba",
+    "snippet": "Officials declined further comment. Protests erupt in Kenya.",
+    "expected": [["review",null,null,true],["protest","KE",null,true]]
+  },
+  {
+    "id": "tolls",
+    "title": "Ecuador landslides kill at least 17 as mudslide death toll in Peru climbs over 70",
+    "expected": [["kill","EC",17,true],["death-toll","PE",70,true]]
+  }
+]

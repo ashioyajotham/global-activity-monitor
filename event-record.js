@@ -98,9 +98,14 @@ function extractRecord(article, decision) {
     return record;
 }
 
+function retrospectiveCue(title) {
+    const match = title.match(/\b(?:one|two|three|\d+) years? (?:after|since) (?:the )?(?:protests?|riots?|uprising|earthquake|attacks?|floods?|war)\b/i);
+    return match && !/\b(?:today|yesterday|fresh|new|renewed|resumes?|erupt\w*|announce\w*|arrest\w*|sentenc\w*|killed|injured|wounded|clash\w*)\b/i.test(title) ? match : null;
+}
+
 function contextOnly(event) {
     return ['denied', 'disputed'].includes(event.assertion) ||
         ['hypothetical', 'historical'].includes(event.temporality) || event.development === 'background';
 }
 
-module.exports = { fields, extractRecord, contextOnly, cleanEvent, prompt };
+module.exports = { retrospectiveCue, fields, extractRecord, contextOnly, cleanEvent, prompt };
