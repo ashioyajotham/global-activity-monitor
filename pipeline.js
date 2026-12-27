@@ -7,7 +7,7 @@ const { resolvePlace } = require('./geo-engine');
 const { cosineSimilarity, buildIdfTable, idfCosineSimilarity } = require('./embeddings');
 
 const { humanitarianEvidence, policyMeasure, grounded } = require('./event-evidence');
-const { extractRecord, contextOnly } = require('./event-record');
+const { extractRecord, contextOnly, retrospectiveCue } = require('./event-record');
 const VERSION = 'evidence-v2';
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const NEWS_RIVER_WINDOW_MS = 48 * 60 * 60 * 1000;
@@ -376,9 +376,8 @@ function classify(article) {
     const result = { ...decision, event };
     if (decision.engine === 'agency') return result;
     // Fresh publication dates do not make the underlying event current.
-    const retrospective = article.title.match(/\b(?:one|two|three|\d+) years? (?:after|since) (?:the )?(?:protests?|riots?|uprising|earthquake|attacks?|floods?|war)\b/i);
-    if (retrospective && decision.relevance === 'relevant' &&
-        !/\b(?:today|yesterday|fresh|new|renewed|resumes?|erupt\w*|announce\w*|arrest\w*|sentenc\w*|killed|injured|wounded|clash\w*)\b/i.test(article.title)) {
+    const retrospective = retrospectiveCue(article.title);
+    if (retrospective && decision.relevance === 'relevant') {
         return { ...result, relevance: 'uncertain', score: null, wireOnly: true,
             event: { ...event, temporality: 'historical', evidence: [...event.evidence.filter(e => e.field !== 'temporality'),
                 { field: 'temporality', source: 'title', text: retrospective[0], start: retrospective.index, origin: 'rules' }] },
