@@ -33,3 +33,5 @@ The extractor remains English-only and heuristic. Pronouns, nested attribution, 
 Of 72 development rows, 32 differed on at least one measure. Candidate status differed on 15 and country on 22. The headline-only patrol case in the separate role suite now yields Boko Haram, kill, 56, Chadian soldiers and no site even when the existing classifier excludes it. The 16 role fixtures have six disagreements overall.
 
 Before switching any consumer, review disagreements by cause. Deployment and diplomatic headlines often lack recognized actions. Sports, figurative language and retrospective reporting still produce candidates. Add held-out cases for attribution, denials, uncertain counts and subject/object reversal. Measure field correctness against held-out labels before switching consumers. Do not interpret agreement with the existing monitor as accuracy.
+
+For offline replay of incident matches, competing anchors and storyline membership, see [P3 incident links](incident-links.md).
