@@ -113,7 +113,8 @@ function assignIds(groups, previous, now) {
 
 function bilateral(c) {
     if (c.mentions.countries.length !== 2 || c.venue.status === 'ambiguous') return false;
-    if (['review', 'sanctions', 'negotiation', 'naval'].includes(c.action)) return true;
+    if (['review', 'sanctions', 'negotiation', 'naval', 'deployment', 'threat', 'plan', 'invasion'].includes(c.action)) return true;
+    if (c.action === 'warning' && (c.signals.military || c.signals.policy)) return true;
     return family(c) === 'security' && c.venue.code &&
         !c.targets.some(target => target.nationality && target.nationality !== c.venue.code);
 }
@@ -153,7 +154,7 @@ function linkClaims(input, now, previous = null) {
     const claims = [...new Map(input.map(c => [c.claimId,c])).values()]
         .sort((a,b) => a.claimId.localeCompare(b.claimId)).filter(c => {
             const age = at - time(c);
-            const reason = !c.candidate ? 'context only' : !Number.isFinite(age) ? 'undated'
+            const reason = !c.candidate ? 'context only' : c.assessment?.score === null ? 'unscored' : !Number.isFinite(age) ? 'undated'
                 : age < 0 ? 'future' : age > 24 * hour ? 'expired' : null;
             if (reason) excluded.push({ claimId: c.claimId, reason });
             return !reason;
@@ -190,7 +191,7 @@ function evidenceFamilies(ids, sources) {
     return groups.map(group => unique(group.map(r => r.id)));
 }
 
-function replay(cycles) {
+function replay(cycles, { assess } = {}) {
     let prior = null;
     return cycles.map(({ now, articles }) => {
         const claims = compare(articles).flatMap(row => row.claims);
@@ -199,6 +200,7 @@ function replay(cycles) {
             return { title, snippet, url, publishedAt, pubDate };
         });
         const sources = new Map(deduplicate(raw, now).map(a => [a.id, a]));
+        if (assess) for (const c of claims) c.assessment = assess(c);
         prior = linkClaims(claims, now, prior);
         for (const incident of prior.incidents) {
             incident.evidenceFamilies = evidenceFamilies(incident.reportIds, sources);

@@ -356,15 +356,19 @@ function parseCapturedCount(rawCount) {
     return word ? WORD_NUMBERS[word[1]] || null : null;
 }
 
+// Shared by the serving classifier and the offline claim scorer.
+function casualtySeverity(count, injuredOnly) {
+    const value = injuredOnly ? Math.min(7.2, 5.0 + Math.log10(count + 1) * 0.85)
+        : Math.min(9.8, 6.4 + Math.log10(count + 1) * 1.15);
+    return Number(value.toFixed(1));
+}
+
 function continuousFallbackScore(best) {
     if (best.score === 8 && best.match?.groups) {
         const count = parseCapturedCount(best.match.groups.count);
         const outcome = String(best.match.groups.outcome || 'killed').toLowerCase();
         const isWoundedOnly = outcome === 'injured' || outcome === 'wounded';
-        if (count !== null && count > 0) {
-            if (isWoundedOnly) return Number(Math.min(7.2, 5.0 + Math.log10(count + 1) * 0.85).toFixed(1));
-            return Number(Math.min(9.8, 6.4 + Math.log10(count + 1) * 1.15).toFixed(1));
-        }
+        if (count !== null && count > 0) return casualtySeverity(count, isWoundedOnly);
         return 8.0;
     }
     return best.score;
@@ -1135,6 +1139,8 @@ module.exports = {
     canonicalUrl,
     validDate,
     normalizeArticle,
+    casualtySeverity,
+    patterns,
     classify,
     similarity,
     deduplicate,

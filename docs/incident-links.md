@@ -40,3 +40,5 @@ For a custom replay, supply a JSON array in chronological order.
 The 21 development reports cover 210 unordered pairs, with only two positive incident pairs and 19 positive storyline pairs. Labels describe intended grouping given the supplied text, not verified historical facts. The evaluator lists missing or ambiguous rows separately. Test larger, independently labeled feeds before switching readers.
 
 The current matcher compares pairs in memory and is intended for small replay batches. It can fragment reports with spelling differences, changing tolls, different languages or delayed publication. A shared actor and casualty count can coincide across incidents. Inspect generic targets and conflicting attributions manually. No existing forecast or alert identities are migrated.
+
+See [offline claim scoring](claim-scoring.md) for the optional P4 replay.
