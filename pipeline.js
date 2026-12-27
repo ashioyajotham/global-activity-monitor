@@ -1,8 +1,8 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { attachStorylines, updateTitle } = require('./storylines');
-const { extractCountries, extractActors } = require('./countries-data');
+const { attachStorylines, updateTitle, focus } = require('./storylines');
+const { extractCountries, extractActors, lookupCountry } = require('./countries-data');
 const { resolvePlace } = require('./geo-engine');
 const { cosineSimilarity, buildIdfTable, idfCosineSimilarity } = require('./embeddings');
 
@@ -95,54 +95,40 @@ function extractEventFrame(title, snippet, countries) {
         || theaterText.match(new RegExp(`\\b(?:kill|kills|killed|leave|leaves|left)\\s+(${NUM})(?:\\s+${VICTIM_NOUNS})?(?:\\s+(?:dead|killed|wounded|injured))?\\b`, 'i'))
         || theaterText.match(/\b(mass casualties|mass displacement|widespread devastation|mass evacuation|state of emergency|humanitarian catastrophe)\b/i);
 
-    let locationCode = null;
-    const theaterCountries = extractCountries(theaterText);
-    const titleCountries = extractCountries(cleanTitleText);
-
-    // 1. Highest priority: explicit kinetic target phrase ("attacks on/in X", "strikes in/on/hit X", "bombing in X")
-    const targetRe = /\b(?:attacks?|air\s?strikes?|strikes?|struck|invades?|invaded|bomb(?:s|ed|ing)?|shells?|shelling|raids?|hit|hits|downed)\s+(?:on|in|near|across|against|over|off)?\s*(?:the\s+|northern\s+|southern\s+|eastern\s+|western\s+|central\s+)?([A-Z][A-Za-z.'-]+(?:\s+(?:of|and)\s+[A-Z][A-Za-z.'-]+|\s+[A-Z][A-Za-z.'-]+){0,3})/g;
-    for (const m of theaterText.matchAll(targetRe)) {
-        const hit = extractCountries(m[1]).find(c => !c.isDemonym) || extractCountries(m[1])[0];
-        if (hit) { locationCode = hit.code; break; }
-    }
-
-    // 2. Next priority: prepositional theater in headline or sanitized text ("in Gulf of Oman", "in Plateau State", "near Hormuz")
-    if (!locationCode) {
-        const prepRe = /\b(?:in|near|around|across|off|over)\s+(?:the\s+|northern\s+|southern\s+|eastern\s+|western\s+|central\s+|alleged\s+[a-z]+\s+[a-z]+\s+in\s+)?([A-Z][A-Za-z.'-]+(?:\s+(?:of|and)\s+[A-Z][A-Za-z.'-]+|\s+[A-Z][A-Za-z.'-]+){0,3})/g;
-        for (const source of [cleanTitleText, theaterText]) {
-            for (const m of source.matchAll(prepRe)) {
-                const hit = extractCountries(m[1]).find(c => !c.isDemonym) || extractCountries(m[1])[0];
-                if (hit) { locationCode = hit.code; break; }
-            }
-            if (locationCode) break;
+    // Resolve each source independently. A roundup's second event must not
+    // supply a target, country or city upgrade for the first.
+    const lead = focus(cleanTitleText);
+    const detail = snippet.replace(SECONDARY_VENUE_CLAUSES, ' ')
+        .split(/(?:[.!?]\s+(?=[A-Z])|\bmeanwhile\b|,?\s+while\s+)/i, 1)[0];
+    const titleCountries = extractCountries(lead, { mentions: true });
+    const detailCountries = extractCountries(detail, { mentions: true });
+    const targetRe = /\b(?:attacks?|air\s?strikes?|strikes?|struck|invades?|invaded|bomb(?:s|ed|ing)?|shells?|shelling|raids?|hit|hits|downed)\s+(?:on|in|near|across|against|over|off)?\s*(?:the\s+|northern\s+|southern\s+|eastern\s+|western\s+|central\s+)?$/i;
+    const prepRe = /\b(?:in|near|around|across|off|over|at)\s+(?:the\s+)?(?:(?:north|south|east|west)ern\s+|central\s+)?$/i;
+    function locate(text, mentions, headline) {
+        const places = mentions.filter(c => !c.isDemonym &&
+            !/^\s+(?:embassy|consulate|troops|forces|soldiers|military|army|navy)\b/i.test(text.slice(c.endIndex)));
+        const before = c => text.slice(0, c.firstIndex);
+        const target = places.find(c => targetRe.test(before(c)));
+        if (target) return { place: target, reason: 'action target' };
+        const venue = places.find(c => prepRe.test(before(c)));
+        if (venue) return { place: venue, reason: 'explicit venue' };
+        const local = places.filter(c => c.specificity >= 2);
+        if (local.length === 1) return { place: local[0], reason: 'named place' };
+        if (headline && places.length && places.every(c => c.code === places[0].code) &&
+            !/\b(?:embassy|consulate)\b/i.test(text) &&
+            !/^\s+(?:attacks?|strikes?|bombs?|invades?|shells?|hits?|kills?|targets?)\b/i.test(text.slice(places[0].endIndex))) {
+            return { place: places[0], reason: 'headline country' };
         }
+        return null;
     }
-
-    // 3. Specific sub-region, city, or maritime flashpoint (specificity >= 2) beats a bare actor country (specificity <= 1)
-    if (!locationCode) {
-        const specificInTitle = titleCountries.filter(c => c.specificity >= 2 && !c.isDemonym);
-        const specificInText = theaterCountries.filter(c => c.specificity >= 2 && !c.isDemonym);
-        if (specificInTitle.length === 1) locationCode = specificInTitle[0].code;
-        else if (specificInText.length === 1) locationCode = specificInText[0].code;
-    }
-
-    // 4. Single country (or single non-demonym country alongside actor demonyms, e.g. "Israeli strike ... Gaza")
-    const nonDemonyms = theaterCountries.filter(c => !c.isDemonym);
-    if (!locationCode && nonDemonyms.length === 1) {
-        locationCode = nonDemonyms[0].code;
-    }
-    if (!locationCode && theaterCountries.length === 1) {
-        locationCode = theaterCountries[0].code;
-    }
-
-    // 5. Two-country kinetic action headline in appearance order ("Russia attacks Ukraine"): second non-demonym is target
-    //    Do NOT apply this fallback to diplomatic accusations ("Pakistan accuses India...").
-    const isDiplomaticBlame = /\b(accuses?|accused|blames?|blamed|warns?|warned|condemns?|condemned|denounces?|summons?)\b/i.test(title);
-    if (!locationCode && !isDiplomaticBlame && nonDemonyms.length >= 2 && /\b(attacks?|air\s?strikes?|strikes?|invades?|bomb(?:s|ed|ing)?|shell(?:s|ed|ing)?|clashes?|killed|casualties)\b/i.test(cleanTitleText)) {
-        const titleNonDemonyms = titleCountries.filter(c => !c.isDemonym);
-        if (titleNonDemonyms.length >= 2) locationCode = titleNonDemonyms.at(-1).code;
-    }
-
+    const primary = locate(lead, titleCountries, true);
+    const secondary = locate(detail, detailCountries, false);
+    const refinesPrimary = primary && secondary && primary.place.code === secondary.place.code &&
+        secondary.place.specificity > primary.place.specificity;
+    const decision = refinesPrimary ? secondary : primary || secondary;
+    const locationCode = decision?.place.code || null;
+    const locationReason = decision ? (decision === primary ? 'Headline' : 'Detail') + ' · ' + decision.reason
+        : countries.length ? 'Participants or context only, event location unresolved' : 'No recognized event location';
     let formattedImpact = null;
     if (impactMatch) {
         const rawImp = impactMatch[0].trim();
@@ -161,7 +147,8 @@ function extractEventFrame(title, snippet, countries) {
         action,
         impact: formattedImpact,
         locationCode,
-        theaterCountries,
+        place: decision?.place, locationReason, lead, detail,
+        participants: [...new Set(titleCountries.filter(c => !c.isMaritime).map(c => c.code))],
         evidence: [action, formattedImpact].filter(Boolean),
     };
 }
@@ -197,9 +184,7 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
     if (url) publisher = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
     const allCountries = extractCountries(`${title} ${snippet}`);
     const frame = extractEventFrame(title, snippet, allCountries);
-    const candidate = (frame.theaterCountries || allCountries).find(c => c.code === frame.locationCode)
-        || allCountries.find(c => c.code === frame.locationCode)
-        || null;
+    const candidate = frame.place;
     const specific = candidate && candidate.specificity > 1;
     const validCoords = Number.isFinite(raw.lat) && Number.isFinite(raw.lng) && Math.abs(raw.lat) <= 90 && Math.abs(raw.lng) <= 180;
     const categories = Array.isArray(raw.categories) ? raw.categories.map(c => clean(c).toLowerCase()).filter(Boolean) : [];
@@ -209,7 +194,7 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
     // Attempt offline GeoNames 34k-city upgrade when headline/snippet names a specific town ("in Pokrovsk", "near Bama")
     let geoNamesUpgrade = null;
     if (candidate && candidate.specificity <= 1) {
-        const cleanForPrep = `${title}. ${snippet}`.replace(SECONDARY_VENUE_CLAUSES, ' ');
+        const cleanForPrep = [frame.lead, frame.detail].join(". ");
         const prepRe = /\b(?:in|near|around|at)\s+(?:the\s+(?:town|city|port|village|district|province)\s+of\s+)?([A-Z][A-Za-z'-]+(?:\s+[A-Z][A-Za-z'-]+)?)\b/g;
         for (const m of cleanForPrep.matchAll(prepRe)) {
             const hit = resolvePlace(m[1], candidate.code);
@@ -251,6 +236,10 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
         };
     }
 
+    const modelOwner = triage?.locationName && lookupCountry(triage.locationName);
+    const actorOnly = !candidate && allCountries.some(c => c.code === triage?.countryCode && c.isDemonym);
+    const consistent = !actorOnly && (!modelOwner || modelOwner.code === triage.countryCode) &&
+        (!candidate || candidate.code === triage?.countryCode);
     if (authoritative && validCoords) {
         locationSource = 'agency';
         location = {
@@ -262,7 +251,7 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
             lng: raw.lng,
             precision: raw._structured.precision || 'verified-agency',
         };
-    } else if (triage?.relevant && triage.countryCode && Number.isFinite(triage.lat) && Number.isFinite(triage.lng)) {
+    } else if (consistent && triage?.relevant && triage.countryCode && Number.isFinite(triage.lat) && Number.isFinite(triage.lng)) {
         const useGeocoded = raw._geocoded && validCoords;
         locationSource = useGeocoded ? 'geocoder' : 'Gemini place lookup';
         const isSubnational = triage.precision && triage.precision !== 'country-approximate' && triage.precision !== 'unknown';
@@ -292,7 +281,9 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
         geoOnly: !!raw._isGdelt,
         authoritative,
         structured: authoritative ? raw._structured : null,
-        triage, locationSource, route: raw._route || 'local scan',
+        triage, locationSource, locationReason: authoritative && validCoords ? 'Agency coordinates'
+            : locationSource === 'Gemini place lookup' ? 'Model location' : frame.locationReason,
+        participants: frame.participants, route: raw._route || 'local scan',
         embedding: raw.embedding || null,
         countries: allCountries.filter(c => !c.isMaritime).map(c => c.code).sort(),
         actors: extractActors(`${title} ${snippet}`),
@@ -959,7 +950,9 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
             severityReason,
             corroborationLabel,
             parties,
-            region: representative.location?.name || 'Unknown',
+            participants: representative.participants,
+            region: representative.location?.name || (representative.participants.length === 1
+                ? lookupCountry(representative.participants[0]).name + ' mentioned · site unverified' : 'Location unverified'),
             topArticles: group.map(a => {
                 const snippet = a.snippet && similarity(a.snippet, a.title) < 0.80 && similarity(a.snippet, brief) < 0.85
                     ? trimExcerpt(a.snippet, 0, 240) : '';
@@ -1046,7 +1039,7 @@ function auditArticle(a, totals) {
     const failures = ['budget exhausted', 'missing or invalid response', 'request failed', 'requests stopped'];
     if (failures.includes(route)) totals.fallbacks++;
     totals.routes[route] = (totals.routes[route] || 0) + 1;
-    const audit = { engine, route, locationSource: a.locationSource,
+    const audit = { engine, route, locationSource: a.locationSource, locationReason: a.locationReason,
         precision: a.location?.precision || 'unknown', place: a.location?.name || null };
     if (a.triage && !agency) {
         audit.modelRoute = a.route;

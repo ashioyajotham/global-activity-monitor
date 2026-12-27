@@ -285,6 +285,7 @@ const PLACE_COORDS = {
 
 // Standard country demonyms (specificity 0.5: lower than noun country/city names so target theaters win location, while demonyms populate parties & fallback)
 const DEMONYMS = {
+    'chadian': 'Chad', 'chadians': 'Chad',
     'israeli': 'Israel', 'israelis': 'Israel',
     'palestinian': 'Palestine', 'palestinians': 'Palestine',
     'russian': 'Russia', 'russians': 'Russia',
@@ -415,8 +416,11 @@ const US_PRONOUN_FALSE_POSITIVES = /\b(contact|join|follow|tell|let|gave|give|to
 /**
  * Extract geographic & country references from text, returned in order of FIRST appearance in text.
  */
-function extractCountries(text) {
+function extractCountries(text, { mentions = false } = {}) {
     if (!text) return [];
+    // Mask regional names before matching nested aliases. Preserve source offsets.
+    text = text.replace(/\b(?:Latin|Central|South|North|Northern|Southern)\s+America(?:n|ns)?\b/gi,
+        region => ' '.repeat(region.length));
     const found = new Map();
     const matchedSpans = [];
 
@@ -444,9 +448,10 @@ function extractCountries(text) {
             const placeCoords = PLACE_COORDS[term] || PLACE_COORDS[entry.matchedTerm.toLowerCase()] || null;
             const lat = placeCoords ? placeCoords[0] : entry.country.lat;
             const lng = placeCoords ? placeCoords[1] : entry.country.lng;
-            const existing = found.get(entry.country.code);
+            const key = mentions ? start : entry.country.code;
+            const existing = found.get(key);
             if (!existing) {
-                found.set(entry.country.code, {
+                found.set(key, {
                     ...entry.country,
                     lat,
                     lng,
@@ -455,11 +460,12 @@ function extractCountries(text) {
                     specificity: entry.specificity,
                     isDemonym: !!entry.isDemonym,
                     isMaritime: !!entry.isMaritime,
+                    ...(mentions ? { endIndex: end } : {}),
                     firstIndex: start,
                 });
             } else {
                 const betterSpec = entry.specificity > existing.specificity;
-                found.set(entry.country.code, {
+                found.set(key, {
                     ...existing,
                     lat: betterSpec ? lat : existing.lat,
                     lng: betterSpec ? lng : existing.lng,

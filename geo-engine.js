@@ -238,7 +238,7 @@ function locateCoordinate(lat, lng, coastalBufferKm = 85) {
  */
 function resolvePlace(placeName, countryCodeHint = null) {
     if (!placeName) return null;
-    const { MARITIME_THEATERS, PLACE_COORDS, COUNTRIES } = require('./countries-data');
+    const { MARITIME_THEATERS, PLACE_COORDS, COUNTRIES, lookupCountry } = require('./countries-data');
     const rawClean = String(placeName).split(',')[0].trim();
     const key = normalizePlaceKey(rawClean);
     if (!key) return null;
@@ -255,7 +255,9 @@ function resolvePlace(placeName, countryCodeHint = null) {
     // 2. Curated sub-national conflict provinces/theaters (Darfur, Balochistan, Donbas, Plateau State, etc.)
     if (PLACE_COORDS[key]) {
         const [lat, lng] = PLACE_COORDS[key];
-        const owner = (hint && COUNTRIES.find(c => c.code === hint)) || locateCoordinate(lat, lng);
+        // A hint may disambiguate a name, never reassign a known place.
+        const owner = lookupCountry(rawClean) || locateCoordinate(lat, lng);
+        if (hint && owner?.code !== hint) return null;
         return {
             name: rawClean,
             countryCode: owner?.code || hint || null,
