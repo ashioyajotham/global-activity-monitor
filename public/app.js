@@ -11,8 +11,8 @@
   let wsRetryMs = 3000;
   let wsRetryTimer = null;
 
-  function apiUrl(endpoint) {
-    if (useStaticSnapshot) {
+  function apiUrl(endpoint, snapshot = useStaticSnapshot) {
+    if (snapshot) {
       if (endpoint === '/api/activities') return './data/activities.json';
       if (endpoint === '/api/news') return './data/news.json';
       if (endpoint === '/api/escalations') return './data/escalations.json';
@@ -1130,54 +1130,40 @@
     }
   }
 
-  async function hydrateSnapshotFallback() {
-    const [actData, newsData, escData] = await Promise.all([
-      fetchJsonWithTimeout('./data/activities.json', 8000),
-      fetchJsonWithTimeout('./data/news.json', 8000),
-      fetchJsonWithTimeout('./data/escalations.json', 8000),
-    ]);
-    if (actData) applyActivitiesPayload(actData, { fromSnapshot: true });
-    if (newsData) applyNewsPayload(newsData.news || newsData.items || []);
-    if (escData && Array.isArray(escData.escalations)) {
-      state.escalations = escData.escalations;
-      renderTopBar();
-    }
+  function hydrateSnapshotFallback() {
+    return hydrateAll(true);
   }
 
-  async function fetchWithFallback(endpoint) {
-    const primary = apiUrl(endpoint);
-    if (!primary) return null;
-    const timeoutMs = (!useStaticSnapshot && IS_GITHUB_PAGES) ? 4500 : 12000;
-    const data = await fetchJsonWithTimeout(primary, timeoutMs);
-    if (data) {
-      // If Render just woke up in empty `bootstrap` state, serve instant Pages snapshot while WS waits for live data
-      if (!useStaticSnapshot && IS_GITHUB_PAGES && endpoint === '/api/activities' && data.source === 'bootstrap' && !(data.activities || []).length) {
-        useStaticSnapshot = true;
-        return await fetchJsonWithTimeout('./data/activities.json', 8000);
-      }
-      return data;
+  async function fetchWithFallback(endpoint, snapshot) {
+    const primary = apiUrl(endpoint, snapshot);
+    const data = await fetchJsonWithTimeout(primary, !snapshot && IS_GITHUB_PAGES ? 4500 : 12000);
+    const warming = endpoint === '/api/activities' && data?.source === 'bootstrap' && !data.activities?.length;
+    if (!snapshot && IS_GITHUB_PAGES && (!data || warming)) {
+      return { data: await fetchJsonWithTimeout(apiUrl(endpoint, true), 8000), snapshot: true };
     }
-
-    if (!useStaticSnapshot && IS_GITHUB_PAGES) {
-      useStaticSnapshot = true;
-      const fallback = apiUrl(endpoint);
-      if (fallback) return await fetchJsonWithTimeout(fallback, 8000);
-    }
-    return null;
+    return { data, snapshot };
   }
 
-  async function hydrateAll() {
-    const [actData, newsData, escData] = await Promise.all([
-      fetchWithFallback('/api/activities'),
-      fetchWithFallback('/api/news'),
-      fetchWithFallback('/api/escalations'),
+  // Each request owns its fallback. Only activities determine the map transport.
+  async function hydrateAll(snapshot = useStaticSnapshot) {
+    const { envelope, news, escalations } = state;
+    await Promise.all([
+      fetchWithFallback('/api/activities', snapshot).then(({ data, snapshot }) => {
+        if (state.envelope !== envelope) return; // A newer payload already won.
+        useStaticSnapshot = snapshot;
+        if (data) applyActivitiesPayload(data, { fromSnapshot: snapshot });
+        else renderTopBar();
+      }),
+      fetchWithFallback('/api/news', snapshot).then(({ data }) => {
+        if (data && state.news === news) applyNewsPayload(data.news || data.items || []);
+      }),
+      fetchWithFallback('/api/escalations', snapshot).then(({ data }) => {
+        if (Array.isArray(data?.escalations) && state.escalations === escalations) {
+          state.escalations = data.escalations;
+          renderTopBar();
+        }
+      }),
     ]);
-    if (actData) applyActivitiesPayload(actData, { fromSnapshot: useStaticSnapshot });
-    if (newsData) applyNewsPayload(newsData.news || newsData.items || []);
-    if (escData) {
-      state.escalations = escData.escalations || [];
-      renderTopBar();
-    }
   }
 
   function connectWebSocket() {
@@ -1227,19 +1213,11 @@
     ws.onerror = () => { try { ws.close(); } catch { /* ignore */ } };
   }
 
-  // Periodic health probe so Option B recovers from snapshot fallback if WS was temporarily blocked
+  // Retry the actual endpoints so an unreachable health check never blocks Pages.
   async function probeLiveRecovery() {
-    if (CONFIGURED_API && useStaticSnapshot) {
-      try {
-        const res = await fetch(`${API_BASE}/api/health`);
-        if (res.ok) {
-          useStaticSnapshot = false;
-          await hydrateAll();
-          connectWebSocket();
-        }
-      } catch { /* still waking */ }
-    } else if (!wsConnected) {
-      await hydrateAll();
+    if (useStaticSnapshot || !wsConnected) {
+      await hydrateAll(IS_GITHUB_PAGES && !CONFIGURED_API);
+      if (CONFIGURED_API) connectWebSocket();
     }
   }
 
