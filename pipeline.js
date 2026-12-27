@@ -996,7 +996,7 @@ function rankNews(items, situations = [], now = new Date().toISOString(), { tria
         // Enforce 48h freshness window on live OSINT news river (eliminates 53-day-old slow-feed backlog)
         if (!prelim.publishedAt || !fresh(prelim, now, NEWS_RIVER_WINDOW_MS)) continue;
         if (!raw._triage && triageLookup) {
-            const cached = triageLookup(prelim.id);
+            const cached = triageLookup(prelim.id, prelim);
             if (cached) enriched = { ...raw, _triage: cached };
         }
         const a = enriched === raw ? prelim : normalizeArticle(enriched, now);
