@@ -1,0 +1,18 @@
+[
+  {"id":"evacuation","title":"Paraguay announces evacuation of town before anticipated El Nino flooding","snippet":"Voluntary evacuation comes amid flooding across Latin America.","venue":"PY"},
+  {"id":"roundup","title":"Israeli fire kills at least 4 people in Gaza, and other Mideast news","snippet":"Health officials report deaths in Gaza. Meanwhile, strikes in Yemen killed six.","venue":"PS","story":"gaza"},
+  {"id":"gaza","title":"Israeli strike on Gaza kills child, wounds several others","venue":"PS","story":"gaza"},
+  {"id":"strike","title":"Iran war live: Israel kills Hezbollah chief of staff in strike near Beirut","venue":"LB","story":"leadership"},
+  {"id":"attribution","title":"Hezbollah's top military commander killed in Israeli air strike","venue":null,"story":"leadership"},
+  {"id":"roads","title":"Beirut suspends all flights as protests block roads","venue":"LB","story":"roads"},
+  {"id":"patrol","title":"Boko Haram attack kills dozens of Chadian soldiers","snippet":"Chad faces threats from Nigeria-based armed groups carrying out transborder attacks.","venue":null,"story":"patrol"},
+  {"id":"patrol-update","title":"Boko Haram kills 56 Chadian soldiers amid surge in jihadist violence","venue":null,"story":"patrol"},
+  {"id":"explicit-border","title":"Chadian soldiers killed in Nigeria","venue":"NG"},
+  {"id":"actor-only","title":"Kenyan soldiers killed in drone strike","venue":null},
+  {"id":"actor-away","title":"Kenyan soldiers killed in drone strike in Somalia","venue":"SO"},
+  {"id":"embassy","title":"Residents warned to stay away from US embassy","venue":null},
+  {"id":"talks","title":"France and Germany diplomatic talks begin","venue":null},
+  {"id":"taiz","title":"Houthi drone strike kills seven at school in Yemeni city of Taiz","venue":"YE","story":"taiz"},
+  {"id":"coalition","title":"Saudi Arabia launches airstrikes against Houthis in Yemen","venue":"YE","story":"coalition"},
+  {"id":"review","title":"US to review potential military action against Cuba","venue":null}
+]

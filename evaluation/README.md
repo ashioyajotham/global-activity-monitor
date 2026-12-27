@@ -72,3 +72,5 @@ SQLite mode replays today's alert logic over retained situation snapshots. Alert
 ## Storyline association
 
 Run `node scripts/evaluate-storylines.js` to evaluate pairwise association. Each row in storylines.json supplies the expected story ID, category, country, region and headline. For every pair, a false link counts as an overmerge and a missed link counts as fragmentation. The script reports precision and recall separately. The 20 synthetic examples contain nine positive pairs and 181 negative pairs. They test the grouping layer with given locations and classifications, not field accuracy. Run `node --test tests/storylines.test.js` for raw headlines, model-key collisions, continuity, label changes and forecast attachment.
+
+See the [event model proposal and role evaluation](../docs/event-model.md) for country abstentions and storyline coverage. Run `node scripts/evaluate-event-roles.js` for the diagnostic report.
