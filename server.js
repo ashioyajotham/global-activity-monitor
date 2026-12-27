@@ -21,10 +21,12 @@ const http = require('node:http');
 const { timingSafeEqual, createHash } = require('node:crypto');
 const { fetchAllNews } = require('./feeds');
 const { fetchCrisisFeeds } = require('./crisis-feeds');
-const { triageRawItems, triageKey, getConfig: llmConfig } = require('./llm-triage');
+const { triageRawItems, getConfig: llmConfig } = require('./llm-triage');
 const { embedArticles } = require('./embeddings');
 const { THEME_GROUPS, buildGeoQuery, buildDocQuery, parseGeoResponse, parseDocResponse } = require('./discovery');
-const { runPipeline, advanceAlerts, VERSION, WINDOW_MS, classify, normalizeArticle, deduplicate, rankNews } = require('./pipeline');
+const { NEWS_RIVER_WINDOW_MS, advanceAlerts, VERSION, WINDOW_MS, classify, normalizeArticle } = require('./pipeline');
+const { createRunner } = require('./scan-worker');
+const { monitorEventLoopDelay } = require('node:perf_hooks');
 const db = require('./db');
 const { geocodePlace, isEnabled: geocodingEnabled } = require('./geocoding');
 
@@ -197,9 +199,15 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
     let news = [], newsHealth = { status: 'bootstrap' }, newsFetchedAt = null, fetchingNews = null, discovering = null;
     let wss = null;
 
+    function scanStatus(timestamp) {
+        const stale = !latest.recordedAt || Date.parse(timestamp) - Date.parse(latest.recordedAt) > STALE_MS || latest.health.status === 'failed';
+        const source = !latest.recordedAt ? 'bootstrap' : stale ? 'stale' : latest.health.status === 'ok' ? 'live' : latest.health.status;
+        return { stale, source };
+    }
+
     function envelope() {
         const timestamp = now();
-        const stale = !latest.recordedAt || Date.parse(timestamp) - Date.parse(latest.recordedAt) > STALE_MS || latest.health.status === 'failed';
+        const { stale, source } = scanStatus(timestamp);
         const activities = latest.situations.map(s => ({
             ...s,
             evidenceState: stale || (!s.explanation?.reasons?.includes('authoritative-agency-feed') && (!s.newestEvidenceAt || Date.parse(timestamp) - Date.parse(s.newestEvidenceAt) > WINDOW_MS)) ? 'developing' : s.evidenceState,
@@ -213,7 +221,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
             count: activities.length,
             pipelineVersion: VERSION,
             classifier: lastTriage.enabled ? `hybrid:${lastTriage.model}` : 'rules',
-            source: !latest.recordedAt ? 'bootstrap' : stale ? 'stale' : latest.health.status === 'ok' ? 'live' : latest.health.status,
+            source,
             lastFetch: latest.recordedAt,
             health: { ...latest.health, cacheSince, stale, providers, news: newsHealth, triage: lastTriage },
         };
@@ -223,10 +231,37 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
         if (wss) for (const c of wss.clients) if (c.readyState === 1) c.send(JSON.stringify(data));
     }
 
+    const runner = createRunner();
+    const lag = monitorEventLoopDelay({ resolution: 20 });
+    lag.enable();
+    let ranked = [], revision = 0, scanMs = null;
+
     function filteredNews() {
+        const timestamp = Date.parse(now());
+        return ranked.filter(item => timestamp - Date.parse(item.pubDate) <= NEWS_RIVER_WINDOW_MS);
+    }
+
+    async function publishNews() {
+        const ticket = ++revision;
+        const items = news, situations = latest.situations, timestamp = now();
         const cfg = llmConfig();
-        const triageLookup = cfg.apiKey ? ((_, article) => db.getCachedTriage(triageKey(article), cfg.model)) : null;
-        return rankNews(news, latest.situations, now(), { triageLookup }).slice(0, 100);
+        const hits = new Map();
+        try {
+            if (cfg.apiKey) {
+                const keys = await runner.run('keys', items, timestamp);
+                if (ticket !== revision) return;
+                for (const key of keys) {
+                    const hit = db.getCachedTriage(key, cfg.model);
+                    if (hit) hits.set(key, hit);
+                }
+            }
+            const result = await runner.run('rank', items, situations, timestamp, hits);
+            if (ticket !== revision) return;
+            ranked = result;
+            broadcast({ type: 'news_update', items: filteredNews(), replace: true, health: newsHealth, lastFetch: newsFetchedAt });
+        } catch (error) {
+            console.error('[news ranking]', describeFetchError(error));
+        }
     }
 
     async function refreshNews() {
@@ -239,7 +274,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
                 const status = result.health.failed === 0 ? 'ok' : result.health.success ? 'partial' : 'failed';
                 newsHealth = { status, ...result.health };
                 if (status !== 'failed') { news = result.items; newsFetchedAt = now(); }
-                broadcast({ type: 'news_update', items: filteredNews(), replace: true, health: newsHealth, lastFetch: newsFetchedAt });
+                await publishNews();
             } catch (error) { newsHealth = { status: 'failed', error: describeFetchError(error) }; }
         })().finally(() => { fetchingNews = null; });
         return fetchingNews;
@@ -247,6 +282,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
 
     async function runDiscovery() {
         if (discovering) return discovering;
+        const started = performance.now();
         discovering = (async () => {
             try {
                 if (!newsFetchedAt || Date.parse(now()) - Date.parse(newsFetchedAt) >= 5 * 60000) await refreshNews();
@@ -260,7 +296,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
                 if (!latest.recordedAt && (news.length || (crisis.events || []).length)) {
                     const fastTs = now();
                     const fastRaw = [...(crisis.events || []), ...news];
-                    const fastResult = runPipeline(fastRaw, { now: fastTs });
+                    const fastResult = await runner.run('preliminary', fastRaw, fastTs);
                     if (fastResult.situations.length) {
                         const fastSources = [
                             ...(crisis.sources || []),
@@ -268,7 +304,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
                         ];
                         latest = { situations: fastResult.situations, health: { preliminary: true, status: 'ok', sources: fastSources, audit: fastResult.audit }, recordedAt: fastTs };
                         broadcast({ type: 'activities_update', ...envelope() });
-                        broadcast({ type: 'news_update', items: filteredNews(), replace: true, health: newsHealth, lastFetch: newsFetchedAt });
+                        await publishNews();
                     }
                 }
 
@@ -300,7 +336,9 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
                 const triage = await triageImpl(raw, { db, normalizeArticle, now });
 
                 if (geocodingEnabled()) {
+                    let processed = 0;
                     for (const item of raw) {
+                        if (++processed % 16 === 0) await new Promise(resolve => setImmediate(resolve));
                         if (item._authoritative || item._geocoded) continue;
                         const article = normalizeArticle(item, timestamp);
                         if (classify(article).relevance !== 'relevant') continue;
@@ -311,18 +349,13 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
                 }
 
                 // Pre-classify & embed relevant articles (cached permanently in SQLite; fail-open to IDF similarity)
-                const preArticles = deduplicate(raw, timestamp);
-                preArticles.forEach(a => { a.classification = classify(a); });
+                const preArticles = await runner.run('prepare', raw, timestamp);
                 const embedStats = await embedImpl(preArticles, { db, now });
-                const embeddingsById = new Map();
-                for (const a of preArticles) if (a.embedding) embeddingsById.set(a.id, a.embedding);
-
-                const result = runPipeline(raw, {
+                const result = await runner.run('finish', preArticles, {
                     previous: db.getState('identities', latest.situations),
                     now: timestamp,
                     history: db.getRecentMomentum(3, timestamp),
                     countryBaselines: db.getCountryBaselines(timestamp, 30),
-                    embeddingsById,
                 });
 
                 const alerts = advanceAlerts(result.situations, db.getState('alertState', {}), { successful: coreHealthy, now: timestamp });
@@ -331,7 +364,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
                 latest = { situations: result.situations, health, recordedAt: timestamp };
 
                 broadcast({ type: 'activities_update', ...envelope() });
-                broadcast({ type: 'news_update', items: filteredNews(), replace: true, health: newsHealth, lastFetch: newsFetchedAt });
+                await publishNews();
                 if (alerts.alerts.length) broadcast({ type: 'escalation', escalations: alerts.alerts });
                 return envelope();
             } catch (error) {
@@ -342,17 +375,19 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
                 console.error('[discovery]', describeFetchError(error));
                 return envelope();
             }
-        })().finally(() => { discovering = null; });
+        })().finally(() => { scanMs = Math.round(performance.now() - started); discovering = null; });
         return discovering;
     }
 
     app.get('/api/activities', (_, res) => res.json(envelope()));
     app.get('/api/news', (_, res) => res.json({ news: filteredNews(), health: newsHealth, lastFetch: newsFetchedAt }));
     app.get('/api/health', (_, res) => res.json({
-        status: envelope().source,
+        status: scanStatus(now()).source,
         pipelineVersion: VERSION,
         cacheSince, preliminary: !!latest.health.preliminary, audit: latest.health.audit, triage: latest.health.triage,
         uptime: process.uptime(),
+        performance: { scanMs, workerMs: runner.timings, rssMiB: Math.round(process.memoryUsage.rss() / 1048576),
+            loopP99Ms: Math.round(lag.percentile(99) / 1e6), loopMaxMs: Math.round(lag.max / 1e6) },
         lastFetch: latest.recordedAt,
         providers: summarizeProviders(latest.health?.sources),
     }));
@@ -383,6 +418,8 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
             wss.on('connection', ws => ws.send(JSON.stringify({ type: 'init', ...envelope(), news: filteredNews() })));
         },
         close() {
+            lag.disable();
+            runner.close();
             if (wss) {
                 for (const c of wss.clients) c.terminate();
                 wss.close();
