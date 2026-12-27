@@ -1,0 +1,23 @@
+[
+  ["patrol-a", "patrol", "chad", "Boko Haram attack kills 56 Chadian soldiers, army says"],
+  ["patrol-b", "patrol", "chad", "Boko Haram kills 56 Chadian soldiers amid surge in jihadist violence"],
+  ["patrol-c", "unquantified", "chad", "Boko Haram attack kills dozens of Chadian soldiers"],
+  ["patrol-d", "different-target", "chad", "Boko Haram kills 56 Chadian civilians"],
+  ["israel", "named", "lebanon", "Israel kills Hezbollah chief of staff Bilal Abou Issa near Beirut"],
+  ["confirmation", "named", "lebanon", "Hezbollah confirms chief of staff Bilal Abou Issa killed in Israeli strike"],
+  ["unnamed", "unnamed", "lebanon", "Hezbollah's top military commander killed in Israeli air strike"],
+  ["other-person", "different-person", "lebanon", "Israel kills Hezbollah chief of staff Example Person near Beirut"],
+  ["airport", "airport", "airport", "Beirut suspends all flights as protests block roads"],
+  ["gaza", "gaza", "palestine", "Israeli airstrikes hit Gaza City"],
+  ["rafah", "rafah", "palestine", "Israeli airstrikes hit Rafah"],
+  ["talks", "talks", "palestine", "Israel resumes ceasefire talks with Palestinian officials"],
+  ["taiz", "taiz", "taiz", "Houthi drone strike kills seven at school in Yemeni city of Taiz"],
+  ["saudi", "saudi", "coalition", "Houthis say Saudi-led coalition carried out 197 air raids in Sanaa"],
+  ["review", "review", "cuba", "US to review potential military action against Cuba"],
+  ["boats", "boats", "cuba", "US Navy warships spotted off the coast of Cuba"],
+  ["sanctions", "sanctions", "cuba", "US imposes sanctions on Cuba"],
+  ["flood", "flood", "flood", "Floods damage homes in Cuba"],
+  ["rally", "rally", "government", "Anti-government protests erupt in Tel Aviv"],
+  ["clashes", "clashes", "government", "Clashes erupt at protest against new government in Tel Aviv"],
+  ["fuel", "fuel", "fuel", "Protesters block roads over fuel prices in Tel Aviv"]
+]

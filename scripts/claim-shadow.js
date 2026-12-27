@@ -10,13 +10,15 @@ const { updateTitle } = require('../storylines');
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const actions = [
+    ['negotiation', /\b(?:ceasefire|peace) talks\b/i],
+    ['naval', /\b(?:warships?|naval vessels?)\b/i],
     ['death-toll', /\bdeath toll\b/i],
     ['kill', /\b(?:kills?|killed)\b/i],
     ['injure', /\b(?:injures?|injured|wounds?|wounded)\b/i],
     ['strike', /\b(?:air ?strikes?|strikes?|struck|bombed|shelling)\b/i],
     ['attack', /\b(?:attacks?|attacked|raids?|invaded)\b/i],
     ['evacuate', /\bevacuat(?:e[ds]?|ing|ions?)\b/i],
-    ['protest', /\b(?:protests?|riots?)\b/i],
+    ['protest', /\b(?:protests?|protesters|riots?)\b/i],
     ['flood', /\bflood(?:s|ing)?\b/i],
 ];
 
@@ -146,7 +148,7 @@ function extractScope(article, scope, revision) {
         }
     }
     const places = mentions.filter(c => !c.isDemonym &&
-        /\b(?:in|near|across|around|off)\s+(?:the\s+)?$/i.test(title.slice(0, c.firstIndex)) &&
+        /\b(?:in|near|across|around|off|off the coast of|(?:north|south|east|west) of)\s+(?:the\s+)?(?:(?:(?:city|town) of|Mount|Mt\.)\s+)?$/i.test(title.slice(0, c.firstIndex)) &&
         !/^\s+(?:embassy|consulate|forces|troops|army)\b/i.test(title.slice(c.endIndex)));
     // A direct target or disaster subject is usable only when no competing
     // explicit venue exists. Keep demonyms out of both paths.
@@ -159,8 +161,8 @@ function extractScope(article, scope, revision) {
         for (const c of mentions) {
             if (c.isDemonym) continue;
             const prefix = title.slice(0, c.firstIndex);
-            if (/\b(?:hit|hits|struck|strike on|attacks on)\s+$/i.test(prefix) ||
-                (c.firstIndex === 0 && (['evacuate','flood'].includes(action) ||
+            if (/\b(?:hit|hits|struck|strikes?|strike on|attacks on)\s+$/i.test(prefix) ||
+                (c.firstIndex === 0 && ((action === 'protest' && c.specificity > 1) || ['evacuate','flood'].includes(action) ||
                     /^\s+(?:landslides?|mudslides?|earthquake|floods?|wildfires?|typhoon)\b/i.test(title.slice(c.endIndex))))) places.push(c);
         }
     }
@@ -172,11 +174,29 @@ function extractScope(article, scope, revision) {
     if (place) cite('venue', place.firstIndex, place.endIndex);
     const brief = title.replace(/^(?:(?:meanwhile|elsewhere),|and)\s+/i, '')
         .replace(/,?\s+and other [^,.!?]{0,50}news[.!]?$/i, '');
+    // Linkers consume only mentions within this scope, never the parent report.
+    const countries = [...new Set(mentions.filter(c => !c.isMaritime).map(c => c.code))].sort();
+    const groups = organizations.map(x => x.name).sort();
+    for (const m of mentions) if (!m.isMaritime) cite('countryMention', m.firstIndex, m.endIndex);
+    for (const m of organizations) cite('groupMention', m.start, m.end);
+    const role = title.match(/\b(?:chief of staff|(?:top |military |senior )*commander|political leader)\b/i);
+    const person = role && title.slice(role.index + role[0].length)
+        .match(/^,?\s+([A-Z][\p{L}'-]+(?:\s+[A-Z][\p{L}'-]+){1,3})\b/u);
+    if (role) cite('role', role.index, role.index + role[0].length);
+    if (person) {
+        const end = role.index + role[0].length + person[0].length;
+        cite('person', end - person[1].length, end);
+    }
+    const issue = title.match(/\b(?:anti-government|against (?:the |new )?government|election fraud|fuel prices|tax hikes)\b/i);
+    if (issue) cite('issue', issue.index, issue.index + issue[0].length);
     const claim = {
+        mentions: { countries, groups, issue: issue ? (/government/i.test(issue[0]) ? 'government' : issue[0].toLowerCase()) : null, role: role ? (/political/i.test(role[0]) ? 'political' : 'military') : null,
+            person: person?.[1] ?? null },
+        sourceUrl: article.url,
         brief,
         schema: 2, extractor: 'shadow-2', reportId: article.id, revision, claimId, scope,
         action, actors, targets, quantity, qualifier, outcome, occurred: null, publishedAt: article.publishedAt,
-        venue: place ? { status: 'resolved', code: place.code, name: place.matchedTerm }
+        venue: place ? { status: 'resolved', code: place.code, name: place.matchedTerm, local: place.specificity > 1 }
             : { status: places.length ? 'ambiguous' : 'unreported' },
         assertion: action || blocked ? context.assertion : 'unknown',
         temporality: action || blocked ? context.temporality : 'unknown',
