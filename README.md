@@ -19,6 +19,8 @@ Global Activity Monitor (GAM) groups related developments into a storyline while
 3. Expand **Classification audit** to see which rules or model handled a report and which passages supported the decision. Flag mistakes for later review.
 4. Choose **Forecast from this dossier** to record a question, probability, deadline and resolution criteria. GAM saves the evidence available at that point and scores your decision once you resolve it.
 
+Storylines use the main action in a headline. A live-blog heading or a second update can mention other countries. For some leadership attacks, a local report can join a single matching bilateral storyline within six hours when the location country, group and leadership role agree. Each incident keeps its own evidence. Repeating a long headline under a live-blog heading adds no independent confirmation.
+
 **Read the signals separately.** Severity describes reported impact. Composite signal determines feed priority. Confirmation reflects the monitor's sourcing rules. A forecast probability is a judgment you enter yourself.
 
 ## Run locally

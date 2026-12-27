@@ -103,3 +103,53 @@ test('maritime place labels and explicit actor names resolve without inventing c
     assert.equal(rows[1].theater.code, 'CU');
     assert.equal(rows[1].lat, undefined);
 });
+
+const report = (id, headline, locationKey = 'LB:Lebanon', type = 'Armed Conflict') =>
+    ({ id, headline, locationKey, type, newestEvidenceAt: now });
+const strike = 'Israel kills Hezbollah chief of staff in strike near Beirut';
+
+test('live coverage, national roundup and local confirmation share one card in either order', () => {
+    const reports = [
+        report('local', 'Hezbollah confirms chief of staff killed in Mount Lebanon'),
+        report('city', 'Iran war live: ' + strike, 'LB:Beirut'),
+        report('national', "Israel targets Hezbollah's leader in Lebanon while Iraq goes on alert over Iran"),
+        report('protest', 'Hezbollah protesters block Beirut roads', 'LB:Beirut', 'Civil Unrest'),
+        report('other', 'Israel, Iran and Lebanon report strikes'),
+    ];
+    for (const rows of [reports, [...reports].reverse()]) {
+        attachStorylines(rows, [], now);
+        for (const s of reports.slice(0, 3)) {
+            assert.equal(s.storyline?.label, 'Israel · Lebanon');
+            assert.equal(s.storyline.count, 3);
+        }
+        assert.equal(reports[3].storyline, undefined);
+        assert.equal(reports[4].storyline, undefined);
+        assert.equal(reports[1].headline, 'Iran war live: ' + strike);
+    }
+});
+
+test('competing participants and unrelated local attacks stay separate', () => {
+    const rows = [
+        report('a', strike), report('b', strike.replace('Israel', 'Syria')),
+        report('c', 'Hezbollah chief of staff killed in Lebanon'),
+        report('d', 'Saudi Arabia attacks Houthis in Yemen', 'YE:Yemen'),
+        report('e', 'Houthi drone strike hits a school in Taiz', 'YE:Taiz')
+    ];
+    attachStorylines(rows, [], now);
+    assert.equal(rows[2].storyline?.countries.length, 1);
+    assert.equal(rows[3].storyline?.label, 'Saudi Arabia · Yemen');
+    assert.notEqual(rows[4].storyline?.key, rows[3].storyline.key);
+});
+
+test('a repeated update under a live banner cannot confirm itself', () => {
+    const { situations } = runPipeline([article('Iran war live: ' + strike, 1), article(strike, 2)], { now });
+    assert.equal(situations.length, 1);
+    assert.equal(situations[0].evidenceState, 'developing');
+    assert.equal(situations[0].storyline.label, 'Israel · Lebanon');
+});
+
+test('local reports cannot inherit from stale anchors', () => {
+    const local = report('local', 'Hezbollah chief of staff killed in Mount Lebanon');
+    attachStorylines([local, { ...report('city', strike), newestEvidenceAt: later(-361) }], [], now);
+    assert.equal(local.storyline.countries.length, 1);
+});

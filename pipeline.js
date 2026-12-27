@@ -1,7 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { attachStorylines } = require('./storylines');
+const { attachStorylines, updateTitle } = require('./storylines');
 const { extractCountries, extractActors } = require('./countries-data');
 const { resolvePlace } = require('./geo-engine');
 const { cosineSimilarity, buildIdfTable, idfCosineSimilarity } = require('./embeddings');
@@ -581,9 +581,11 @@ function deduplicate(raw, now) {
         });
     }
     const articles = [...map.values()].sort((a, b) => a.id.localeCompare(b.id));
+    const updates = articles.map(a => updateTitle(a.title));
     for (let i = 0; i < articles.length; i++) {
         const a = articles[i];
-        const duplicate = articles.slice(0, i).find(b => similarity(a.title, b.title) >= 0.88);
+        const duplicate = articles.slice(0, i).find((b, j) =>
+            (updates[i].length >= 40 && updates[i] === updates[j]) || similarity(a.title, b.title) >= 0.88);
         a.storyId = duplicate ? duplicate.storyId : a.id;
         const wireMatch = `${a.title} ${a.snippet}`.match(WIRE_ATTRIBUTION);
         if (wireMatch) {
@@ -644,6 +646,16 @@ function compatible(a, b, idfMap = null) {
         const hasProvince = a.location.precision === 'subnational-theater' || b.location.precision === 'subnational-theater';
         const maxRadius = hasProvince ? 420 : (a.authoritative || b.authoritative) ? 300 : 180;
         if (distKm > maxRadius) return false;
+    }
+
+    // Exact update repeated under a live-blog banner at different precision.
+    // Keep the original title and all source checks intact.
+    if (sameCategory && a.classification.category === 'Armed Conflict' &&
+        specific(a.location) !== specific(b.location) &&
+        Math.abs(Date.parse(a.publishedAt) - Date.parse(b.publishedAt)) <= 6 * 3600000) {
+        const update = updateTitle(a.title);
+        if (update.length >= 40 && update === updateTitle(b.title) &&
+            extractCountries(update).some(c => c.code === a.location.country)) return true;
     }
 
     // Tier 2: Semantic 256d embedding cosine similarity
