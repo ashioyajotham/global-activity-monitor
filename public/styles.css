@@ -1081,3 +1081,8 @@ a { color: inherit; text-decoration: none; }
 .story-step strong, .story-step span { display: block; }
 .story-step strong { color: var(--text-1); }
 .story-step span { color: var(--snap); font: 10px/1.6 var(--font-mono); }
+
+#evidenceTabs { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+#evidenceTabs .seg-tab { padding: 4px 0; line-height: 1.45; }
+#evidenceTabs [data-evtab="WATCH"] strong { color: var(--elev); }
+.queue-note { color: var(--text-2); padding: 10px 14px; font-size: 12px; line-height: 1.5; }

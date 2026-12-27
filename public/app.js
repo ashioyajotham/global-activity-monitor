@@ -309,8 +309,13 @@
   }
 
   // ── Filtering & Selection ──────────────────────────────────────────────────
+  function visibleQueue() {
+    const queue = state.evidenceTab === 'PENDING' ? 'pending' : state.evidenceTab === 'WATCH' ? 'watch' : 'active';
+    return state.activities.filter(a => (a.visibility || 'active') === queue);
+  }
+
   function getFilteredActivities() {
-    return state.activities.filter(act => {
+    return visibleQueue().filter(act => {
       if (state.evidenceTab === 'CONFIRMED' && act.evidenceState !== 'confirmed') return false;
       if (state.evidenceTab === 'DEVELOPING' && act.evidenceState === 'confirmed') return false;
       if (state.statusFilter && statusBucket(act) !== state.statusFilter) return false;
@@ -333,6 +338,12 @@
   function selectSituation(id, { focusMap = false, openDrawer = true } = {}) {
     const act = state.activities.find(a => a.id === id);
     if (!act) return;
+    if (!visibleQueue().includes(act)) {
+      state.evidenceTab = act.visibility === 'pending' ? 'PENDING' : act.visibility === 'watch' ? 'WATCH' : 'ALL';
+      state.statusFilter = null;
+      renderLeftControls();
+      renderTopBar();
+    }
     state.selectedId = act.id;
     state.rightTab = 'dossier';
     if (window.innerWidth <= 899) {
@@ -354,7 +365,7 @@
   // ── Rendering: Zone 1 (Top Command Bar & Telemetry) ────────────────────────
   function renderTopBar() {
     const counts = { critical: 0, elevated: 0, monitoring: 0, developing: 0 };
-    for (const a of state.activities) counts[statusBucket(a)]++;
+    for (const a of visibleQueue()) counts[statusBucket(a)]++;
 
     const defs = [
       { key: 'critical', label: `${counts.critical} Critical`, color: 'var(--crit)' },
@@ -418,7 +429,7 @@
       ${env?.health?.cacheSince ? `<dt>Cache tracked since</dt><dd>${escapeHtml(env.health.cacheSince)}</dd>` : ''}
       <dt>Classifier</dt><dd>${escapeHtml(classifierStr)}</dd>
       ${auditTelemetry(env?.health?.audit, triage)}
-      <dt>Situations</dt><dd>${state.activities.length} active</dd>
+      <dt>Situations</dt><dd>${state.activities.length} total</dd>
     `;
 
     // Top-Center Escalation Ticker & Popover
@@ -452,26 +463,29 @@
 
   // ── Rendering: Zone 2 (Left Situation Feed) ────────────────────────────────
   function renderLeftControls() {
-    const total = state.activities.length;
-    const conf = state.activities.filter(a => a.evidenceState === 'confirmed').length;
-    const dev = total - conf;
-    el.mSitCount.textContent = String(total);
+    const pool = visibleQueue();
+    const total = pool.length;
+    const active = state.activities.filter(a => !a.visibility || a.visibility === 'active');
+    const conf = active.filter(a => a.evidenceState === 'confirmed').length;
+    el.mSitCount.textContent = String(active.length);
 
     const tabs = [
-      { id: 'ALL', label: `All (${total})` },
-      { id: 'CONFIRMED', label: `Conf (${conf})` },
-      { id: 'DEVELOPING', label: `Dev (${dev})` },
+      { id: 'ALL', label: 'Active', count: active.length },
+      { id: 'CONFIRMED', label: 'Conf', count: conf },
+      { id: 'DEVELOPING', label: 'Dev', count: active.length - conf },
+      { id: 'WATCH', label: 'Watch', count: state.activities.filter(a => a.visibility === 'watch').length },
+      { id: 'PENDING', label: 'Pending', count: state.activities.filter(a => a.visibility === 'pending').length },
     ];
     el.evidenceTabs.innerHTML = tabs.map(t => `
       <button type="button" role="tab" aria-selected="${state.evidenceTab === t.id}" class="seg-tab ${state.evidenceTab === t.id ? 'active' : ''}" data-evtab="${t.id}">
-        ${t.label}
+        ${t.label}<br><strong>${t.count}</strong>
       </button>
     `).join('');
 
     // Rebuild category select with live counts while keeping selection
     const byCat = {};
-    for (const a of state.activities) byCat[a.type] = (byCat[a.type] || 0) + 1;
-    const kinCount = k => state.activities.filter(a => KINSHIP[k].has(a.type)).length;
+    for (const a of pool) byCat[a.type] = (byCat[a.type] || 0) + 1;
+    const kinCount = k => pool.filter(a => KINSHIP[k].has(a.type)).length;
     const prev = state.category;
     el.categorySelect.innerHTML = `
       <option value="ALL">All Categories (${total})</option>
@@ -537,7 +551,7 @@
   function renderSituationList() {
     const list = getFilteredActivities();
     const cards = groupCards(list);
-    document.getElementById('storyCount').textContent = `${cards.length} cards · ${list.length} incidents`;
+    document.getElementById('storyCount').textContent = `${cards.length} ${cards.length === 1 ? 'card' : 'cards'} · ${list.length} ${list.length === 1 ? 'incident' : 'incidents'}`;
     if (!list.length) {
       el.situationList.innerHTML = `
         <div class="empty-state">
@@ -547,7 +561,9 @@
       return;
     }
 
-    el.situationList.innerHTML = cards.map(({ key, members, lead: act, label }) => {
+    const queueNote = state.evidenceTab === 'PENDING' ? 'Location unresolved. Awaiting more independent reporting.'
+      : state.evidenceTab === 'WATCH' ? 'Location unresolved. Critical severity, multiple origins or agency reporting.' : '';
+    el.situationList.innerHTML = (queueNote ? `<div class="queue-note">${queueNote}</div>` : '') + cards.map(({ key, members, lead: act, label }) => {
       const selected = members.some(a => a.id === state.selectedId);
       const many = members.length > 1;
       const color = sevColor(act.score);
@@ -1273,6 +1289,7 @@
     const btn = e.target.closest('[data-evtab]');
     if (!btn) return;
     state.evidenceTab = btn.getAttribute('data-evtab');
+    state.statusFilter = null;
     renderAll();
   });
 

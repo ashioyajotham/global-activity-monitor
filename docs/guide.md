@@ -76,3 +76,11 @@ Open **System Telemetry** from the connection badge. The live API and static sna
 - Disagreement compares the rules and Gemini relevance/category decisions for articles with usable model results, including cache hits. It does not measure accuracy. This comparison needs no extra API calls.
 - Open **Classification audit** in a dossier to see each source's decision, evidence, location origin and precision. A country approximation does not identify an incident site.
 - Private review stores one flag per situation in this browser's local storage. Other users and scripts on the same browser profile and web origin may access it. Export flags as JSON before clearing browser data. Select **No flag** to remove a review. Flags never change public scores or train a model automatically.
+
+### Reviewing unlocated reports
+
+**Active** lists incidents with a map location. **Conf** and **Dev** filter those incidents by verification. A country-level location is still approximate.
+
+**Watch** keeps unlocated reports visible for review when severity reaches 7.5, at least two independent origins report the incident, or an authoritative agency reports it. **Pending** holds other unlocated reports. Both tabs are list-only. The monitor recalculates placement each scan. Resolving a location can move an incident to Active without confirming it. Reports expire under the usual freshness rules.
+
+Switch to Countries to browse distinct events in one place together. A strike and a protest in the same city retain separate evidence. Briefs prefer a matching source sentence where available. The original headline remains in supporting coverage. Recognized anniversary retrospectives stay in the Live Wire.

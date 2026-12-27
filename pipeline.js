@@ -375,6 +375,15 @@ function classify(article) {
     const event = extractRecord(article, decision);
     const result = { ...decision, event };
     if (decision.engine === 'agency') return result;
+    // Fresh publication dates do not make the underlying event current.
+    const retrospective = article.title.match(/\b(?:one|two|three|\d+) years? (?:after|since) (?:the )?(?:protests?|riots?|uprising|earthquake|attacks?|floods?|war)\b/i);
+    if (retrospective && decision.relevance === 'relevant' &&
+        !/\b(?:today|yesterday|fresh|new|renewed|resumes?|erupt\w*|announce\w*|arrest\w*|sentenc\w*|killed|injured|wounded|clash\w*)\b/i.test(article.title)) {
+        return { ...result, relevance: 'uncertain', score: null, wireOnly: true,
+            event: { ...event, temporality: 'historical', evidence: [...event.evidence.filter(e => e.field !== 'temporality'),
+                { field: 'temporality', source: 'title', text: retrospective[0], start: retrospective.index, origin: 'rules' }] },
+            reasons: ['retrospective', ...decision.reasons] };
+    }
     const blocked = contextOnly(event);
     if (blocked && decision.relevance === 'relevant') {
         return { ...result, relevance: 'uncertain', score: null, category: null,
@@ -766,22 +775,29 @@ function splitSentencesSafe(text) {
 function curateBrief(group, representative) {
     if (representative.triage?.summary) return representative.triage.summary;
     if (representative.structured?.evidence) return representative.structured.evidence;
-    const headline = representative.title || '';
+    const headline = updateTitle(representative.title || '');
     const candidates = [];
     for (const a of group) {
-        const cleaned = stripLeadingTitle(headline, a.snippet || '');
+        const cleaned = stripLeadingTitle(a.title, a.snippet || '');
         if (!cleaned) continue;
         for (const s of splitSentencesSafe(cleaned)) {
             if (s.length < 35 || s.length > 260) continue;
             if (s.endsWith('…') && !/[.!?]…$/.test(s) && s.length < 70) continue;
             if (BOILERPLATE_SENTENCE.test(s)) continue;
-            if (similarity(s, headline) >= 0.85) continue;
+            if (/^(?:meanwhile|elsewhere|in other news)\b/i.test(s)) continue;
+            if (similarity(s, headline) >= 0.85 && s.length <= headline.length) continue;
             candidates.push(s);
         }
     }
+    // Prefer a standalone sentence describing this event to a headline plus background.
+    const complete = candidates.filter(s => /[.!?]$/.test(s) && !/^(?:it|this|they|he|she|these)\b/i.test(s))
+        .map(text => ({ text, coverage: headlineCoverage(headline, text) }))
+        .filter(c => c.coverage >= 0.6 && c.text.length > headline.length)
+        .sort((a, b) => b.coverage - a.coverage);
+    if (complete.length) return complete[0].text;
     const extra = candidates[0] || '';
     if (!extra) return headline;
-    if (extra.length > headline.length && headlineCoverage(headline, extra) >= 0.60) return extra;
+    if (headlineCoverage(headline, extra) >= 0.60) return headline;
     const sep = /[.!?]$/.test(headline) ? ' ' : '. ';
     return `${headline}${sep}${extra}`;
 }
@@ -817,6 +833,13 @@ function extractHighlights(group, representative) {
 }
 
 function locationKey(a) { return a.location ? `${a.location.country}:${a.location.name}` : null; }
+
+// Presentation only. Recalculate every scan, without changing evidence or scores.
+function visibility(s) {
+    if (Number.isFinite(s.lat) && Number.isFinite(s.lng)) return 'active';
+    if (s.confidence === 'authoritative' || s.sourceDiversity >= 2 || s.score >= 7.5) return 'watch';
+    return 'pending';
+}
 
 function buildSituations(articles, previous, now, { history = {}, countryBaselines = null } = {}) {
     const groups = [];
@@ -922,7 +945,9 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
         const brief = curateBrief(group, representative);
         const highlights = extractHighlights(group, representative);
         const severityReason = describeSeverity(category, score, hasAuthoritative);
-        const corroborationLabel = describeCorroboration(evidenceState, confidence, independent.length);
+        const corroborationLabel = !representative.location && corroborated
+            ? `Developing · ${supporting.length} reporting origins, location unresolved`
+            : describeCorroboration(evidenceState, confidence, independent.length);
 
         situations.push({
             id,
@@ -979,6 +1004,7 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
     }
 
     attachStorylines(situations, previous, now);
+    for (const s of situations) s.visibility = visibility(s);
     return situations.sort((a, b) => b.rankScore - a.rankScore || (b.score || 0) - (a.score || 0) || a.id.localeCompare(b.id));
 }
 
@@ -1118,5 +1144,6 @@ module.exports = {
     computeRankScore,
     rankNews,
     runPipeline,
+    visibility,
     advanceAlerts,
 };
