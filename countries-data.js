@@ -482,6 +482,15 @@ function extractCountries(text, { mentions = false } = {}) {
     return [...found.values()].sort((a, b) => a.firstIndex - b.firstIndex);
 }
 
+function actorMentions(text) {
+    const matches = [];
+    for (const [name, re] of NON_STATE_ACTORS) {
+        const m = re.exec(text);
+        if (m) matches.push({ name, start: m.index, end: m.index + m[0].length });
+    }
+    return matches;
+}
+
 function extractActors(text) {
     if (!text) return [];
     const actors = [];
@@ -555,6 +564,7 @@ module.exports = {
     SPECIFICITY,
     extractCountries,
     extractActors,
+    actorMentions,
     findNearest,
     lookupCountry,
     getAllCountryNames,
