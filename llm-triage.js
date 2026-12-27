@@ -197,7 +197,9 @@ async function triageRawItems(rawItems, { db, normalizeArticle, fetchImpl = fetc
     const maxAgeMs = 48 * 3600 * 1000;
     const obviousNoiseUrl = /\/(sport|sports|football|soccer|entertainment|culture|lifestyle|arts|travel|food|film|music|autos)\//i;
 
+    let processed = 0;
     for (const raw of rawItems) {
+        if (++processed % 16 === 0) await new Promise(resolve => setImmediate(resolve));
         if (raw._authoritative || raw._isGdelt) { raw._route = 'structured or geo feed'; continue; }
         const normalized = normalizeArticle(raw, timestamp);
         if (!normalized.title || !/^(english|en)$/i.test(normalized.language)) continue;

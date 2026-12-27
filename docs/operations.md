@@ -76,3 +76,11 @@ The initial RSS and agency pass displays PRELIMINARY while the full scan runs. I
 Compare `cacheSince` in `/api/health` before and after a restart against the same service. The marker is written on first startup with this version. A changed value suggests a different or reset database. An unchanged value alone does not prove a hit. Check actual hits on repeated eligible reports. Snapshot builds and the live API have separate storage. Back the server's DB_PATH directory with persistent storage to retain decisions and daily limits across replacement instances.
 
 The first deployment starts a new cache namespace. Old entries remain in SQLite. Triage keys hash the single-report prompt, including article ID, publisher, normalized title, the first 260 snippet characters and instructions. Embeddings use article ID, task, dimension and the 600-character model input. Both are scoped by model. Removing the API key keeps the rules path available.
+
+### Discovery responsiveness
+
+Run `node scripts/check-responsiveness.js` locally to exercise a cold start with 450 synthetic reports, an in-memory database and concurrent loopback health requests. The script uses no live providers. Compare the slowest request, completed probes, scan time and peak resident memory on the same machine. A single run does not establish production latency.
+
+One worker performs ranking and scan computation. SQLite remains on the server thread. News reads use the last successful ranking, refreshed on feed and situation updates. Priority and breaking status reflect the ranking time. Expired reports are filtered on read.
+
+On the live backend inspect `/api/health` during startup and after a full scan. Under `performance`, `scanMs` is elapsed discovery time including provider waits and is null until a scan finishes. `workerMs` shows the latest elapsed time per task including queueing. `rssMiB` covers the whole process. `loopP99Ms` and `loopMaxMs` measure main-thread delay since startup. Compare with uptime and lastFetch to distinguish slow scans from restarts. Check host logs for memory limits if uptime resets.

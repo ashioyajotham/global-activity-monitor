@@ -66,6 +66,13 @@ test('API uses public allowlist, CORS allowlist, common envelope, and single-fli
         assert.equal(data.activities[0].evidenceState, 'confirmed');
         assert.deepEqual((await (await fetch(origin + "/api/health")).json()).audit, data.health.audit);
         assert.ok(data.health.audit.total > 0);
+        const metrics = (await (await fetch(origin + '/api/health')).json()).performance;
+        assert.ok(metrics.scanMs >= 0 && metrics.rssMiB > 0);
+        for (const name of ['rank','preliminary','prepare','finish']) assert.ok(metrics.workerMs[name] >= 0);
+        assert.ok((await (await fetch(origin + '/api/news')).json()).news.length);
+        time = '2026-09-26T12:00:00Z';
+        assert.deepEqual((await (await fetch(origin + '/api/news')).json()).news, []);
+        time = now;
         for (const file of ['LICENSE', 'NOTICE']) {
             const response = await fetch(origin + '/' + file);
             assert.equal(response.status, 200);

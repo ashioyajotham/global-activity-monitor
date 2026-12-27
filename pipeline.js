@@ -43,12 +43,20 @@ const STOP_WORDS = new Set([
     'people','official','officials','local','group','ministry','state','country','region','area',
 ]);
 
+function titleTerms(text, excluded) {
+    return new Set(tokens(text).filter(w => w.length > 2 && !STOP_WORDS.has(w) && !excluded?.has(w)));
+}
+
+function termSimilarity(x, y) {
+    if (!x.size || !y.size) return 0;
+    let overlap = 0;
+    for (const word of x) if (y.has(word)) overlap++;
+    return overlap / Math.sqrt(x.size * y.size);
+}
+
 function similarity(a, b, exclude = []) {
-    const excluded = new Set(exclude.map(w => w.toLowerCase()));
-    const x = new Set(tokens(a).filter(w => w.length > 2 && !STOP_WORDS.has(w) && !excluded.has(w)));
-    const y = new Set(tokens(b).filter(w => w.length > 2 && !STOP_WORDS.has(w) && !excluded.has(w)));
-    const overlap = [...x].filter(w => y.has(w)).length;
-    return x.size && y.size ? overlap / Math.sqrt(x.size * y.size) : 0;
+    const excluded = exclude.length ? new Set(exclude.map(w => w.toLowerCase())) : null;
+    return termSimilarity(titleTerms(a, excluded), titleTerms(b, excluded));
 }
 
 function haversineKm(lat1, lng1, lat2, lng2) {
@@ -584,11 +592,12 @@ function deduplicate(raw, now) {
         });
     }
     const articles = [...map.values()].sort((a, b) => a.id.localeCompare(b.id));
+    const terms = articles.map(a => titleTerms(a.title));
     const updates = articles.map(a => updateTitle(a.title));
     for (let i = 0; i < articles.length; i++) {
         const a = articles[i];
         const duplicate = articles.slice(0, i).find((b, j) =>
-            (updates[i].length >= 40 && updates[i] === updates[j]) || similarity(a.title, b.title) >= 0.88);
+            (updates[i].length >= 40 && updates[i] === updates[j]) || termSimilarity(terms[i], terms[j]) >= 0.88);
         a.storyId = duplicate ? duplicate.storyId : a.id;
         const wireMatch = `${a.title} ${a.snippet}`.match(WIRE_ATTRIBUTION);
         if (wireMatch) {
@@ -1032,9 +1041,10 @@ function rankNews(items, situations = [], now = new Date().toISOString(), { tria
         const cls = classify(a);
         // Only surface OSINT-relevant geopolitical/crisis reporting in the watch-floor news river
         if (cls.relevance !== 'relevant' && !cls.wireOnly) continue;
-        if (seenTitleKeys.some(prev => similarity(prev, a.title) >= 0.88)) continue;
+        const terms = titleTerms(a.title);
+        if (seenTitleKeys.some(prev => termSimilarity(prev, terms) >= 0.88)) continue;
         seenIds.add(a.id);
-        seenTitleKeys.push(a.title);
+        seenTitleKeys.push(terms);
 
         const ageHours = Math.max(0, (Date.parse(now) - Date.parse(a.publishedAt)) / 3600000);
         const recencyFactor = Math.exp(-Math.LN2 * ageHours / 6);
@@ -1081,12 +1091,21 @@ function auditArticle(a, totals) {
     return audit;
 }
 
-function runPipeline(raw, { previous = [], now = new Date().toISOString(), history = {}, countryBaselines = null, embeddingsById = null } = {}) {
+function prepareArticles(raw, now) {
     const articles = deduplicate(raw, now);
+    for (const a of articles) a.classification = classify(a);
+    return articles;
+}
+
+function runPipeline(raw, options = {}) {
+    const { now = new Date().toISOString() } = options;
+    return finishPipeline(prepareArticles(raw, now), { ...options, now });
+}
+
+function finishPipeline(articles, { previous = [], now, history = {}, countryBaselines = null, embeddingsById = null }) {
     const audit = { total: articles.length, rules: 0, gemini: 0, agency: 0, compared: 0,
         disagreements: 0, relevant: 0, irrelevant: 0, uncertain: 0, unlocated: 0, fallbacks: 0, routes: {} };
     articles.forEach(a => {
-        a.classification = classify(a);
         a.audit = auditArticle(a, audit);
         if (!a.embedding && embeddingsById?.has(a.id)) a.embedding = embeddingsById.get(a.id);
     });
@@ -1148,7 +1167,7 @@ module.exports = {
     computeSignal,
     computeRankScore,
     rankNews,
-    runPipeline,
+    prepareArticles, finishPipeline, runPipeline,
     visibility,
     advanceAlerts,
 };
