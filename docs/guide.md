@@ -30,7 +30,7 @@ The feed starts in **Storylines**. Expand a card for its active developments in 
 
 - **Countries** gives one overview per known geographic parent, even across unrelated issues. Reports with no clear country remain separate. Country grouping does not create map coordinates.
 - **Incidents** restores the individual feed. Distinct named places are protected from accidental corroboration through shared incident keys.
-- **Forecast from this dossier** records the selected incident and the current storyline context. Open **Linked forecasts** on any member to review or export forecasts for that episode. The forecast stays in the local log when the feed expires. Earlier forecasts without story IDs remain standalone.
+- **Forecast from this dossier** records the selected incident and the current storyline context. Open **Linked forecasts** on any member to review or export forecasts for that episode. The forecast stays in the local log when the feed expires. Earlier forecasts can match incoming reports or be linked manually.
 
 ### How the lead changes
 
@@ -84,3 +84,13 @@ Open **System Telemetry** from the connection badge. The live API and static sna
 **Watch** keeps unlocated reports visible for review when severity reaches 7.5, at least two independent origins report the incident, or an authoritative agency reports it. **Pending** holds other unlocated reports. Both tabs are list-only. The monitor recalculates placement each scan. Resolving a location can move an incident to Active without confirming it. Reports expire under the usual freshness rules.
 
 Switch to Countries to browse distinct events in one place together. A strike and a protest in the same city retain separate evidence. Briefs prefer a matching source sentence where available. The original headline remains in supporting coverage. Recognized anniversary retrospectives stay in the Live Wire.
+
+### Reviewing an active forecast
+
+While the page is open, GAM checks incoming dossiers and the current feed when you open the log. The Forecasts badge counts questions with unseen reports or a deadline awaiting review. Reopen the log for the latest evidence. A report can be related even if it disputes the predicted event.
+
+- Dossier forecasts follow their incident and storyline. Standalone questions can match both names in a two-party storyline, including US for United States. Use **Review evidence** to pin a particular story or incident if matching misses or misreads your question. Switching tracking keeps earlier evidence.
+- Only dated source articles published after creation through the deadline qualify. The newest 60 distinct report IDs are retained locally per forecast. A changed headline at the same ID does not count twice. The browser cannot collect expired reports it never received. **Mark reviewed** acknowledges updates without closing the forecast.
+- Compare publication dates with **Replay by observation time** to see when this browser first saw each retained report. Verify the actual event date separately. If the question asks about invasion, decide in advance whether an air raid counts.
+- **Revise estimate** appends a timestamped probability and reason until the deadline. Only the locked original counts for Brier and calibration. Calibration groups binary outcomes by original percentage and shows the sample size. One result cannot establish calibration.
+- Forecasts, revisions and captured source references stay in this browser and are included in JSON exports. Tracking requires no API key and never sends your question to Gemini. Evidence review remains manual.

@@ -67,6 +67,64 @@ const Forecast = (() => {
       })) };
   }
 
-  return { create, resolve, score, status, summary, snapshot };
+  function words(value) {
+    return ' ' + String(value).replace(/\bU\.?S\.?(?:A\b)?(?=\W|$)/g, 'United States')
+      .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ';
+  }
+
+  function match(r, act) {
+    const story = act.storyline;
+    if (r.watch) return r.watch.id === (story?.id || act.id);
+    if (r.snapshot?.id === act.id || (story?.id && story.id === r.snapshot?.storyline?.id)) return true;
+    const sides = story?.label?.split(' · ') || [];
+    const q = words(r.question);
+    return sides.length === 2 && sides.every(name => name.trim() && q.includes(words(name)));
+  }
+
+  // Only dated source reports qualify. A related story is never an outcome.
+  function collect(r, activities, now, previous = []) {
+    if (r.resolution) return previous;
+    const seen = new Set([...(r.snapshot?.sources || []).map(s => s.id),
+      ...previous.map(s => s.id)]);
+    const additions = [];
+    for (const a of activities) {
+      if (!match(r, a)) continue;
+      for (const s of a.topArticles || []) {
+        const date = Date.parse(s.publishedAt);
+        if (!s.id || !s.title || seen.has(s.id) || !(date > Date.parse(r.created) &&
+            date <= Math.min(Date.parse(now), Date.parse(r.deadline)))) continue;
+        seen.add(s.id);
+        additions.push({ id: s.id, title: s.title, url: s.url, publishedAt: s.publishedAt,
+          seenAt: now, category: a.type, label: a.storyline?.label || a.region,
+          storyId: a.storyline?.id || a.id, verification: a.evidenceState });
+      }
+    }
+    if (!additions.length) return previous;
+    return [...previous, ...additions].sort((a,b) => Date.parse(b.publishedAt)-Date.parse(a.publishedAt)).slice(0, 60);
+  }
+
+  function revise(r, probability, reason, now) {
+    const at = stamp(now);
+    const revisions = r.revisions || [];
+    if (status(r, at) !== 'open' || at <= (revisions.at(-1)?.at || r.created) ||
+        !Number.isFinite(probability) || probability < 0 || probability > 1)
+      throw Error('Revisions require an open forecast and a valid probability.');
+    return { ...r, revisions: [...revisions, { at, probability, reason: text(reason) }] };
+  }
+
+  function calibration(rows) {
+    const groups = new Map();
+    for (const r of rows) {
+      if (score(r) === null) continue;
+      const pct = Math.round(r.probability * 100);
+      const bin = groups.get(pct) || { pct, total: 0, yes: 0 };
+      bin.total++;
+      if (r.resolution.outcome === 'yes') bin.yes++;
+      groups.set(pct, bin);
+    }
+    return [...groups.values()].sort((a,b) => a.pct - b.pct);
+  }
+
+  return { match, collect, revise, calibration, create, resolve, score, status, summary, snapshot };
 })();
 if (typeof module !== 'undefined') module.exports = Forecast;
