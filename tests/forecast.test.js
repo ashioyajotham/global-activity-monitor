@@ -50,3 +50,45 @@ test('the stored dossier survives a rotating feed and omits private model data',
   assert.equal(JSON.parse(saved).sources[0].title, 'Initial title');
   assert.ok(!saved.includes('secret'));
 });
+
+const cuba = F.create({ ...input, probability: .8, question: 'Will US invade Cuba' }, start, 'cuba');
+const at = '2026-12-28T12:00:00.000Z';
+const story = { id: 'pair', label: 'Cuba · United States' };
+const act = { id: 'incident', storyline: story, type: 'Armed Conflict', topArticles: [
+  { id: 'new', title: 'Strike reported', publishedAt: at, _triage: 'omit' },
+  { id: 'old', title: 'Prior story', publishedAt: start },
+  { id: 'unknown', title: 'Unknown' },
+  { id: 'future', title: 'Future', publishedAt: '2027-02-01' },
+] };
+
+test('standalone forecasts require both parties and only collect dated in-window reports once', () => {
+    const items = F.collect(cuba, [act,act], at);
+    assert.deepEqual(items.map(s => s.id), ['new']);
+    assert.equal(items[0]._triage, undefined);
+    assert.equal(F.collect(cuba,[act],at,items),items);
+    assert.equal(F.match({...cuba,question:'Will Cuba see protests?'},act),false);
+    assert.equal(F.match({...cuba,question:'Will Russia invade Cuba?'},act),false);
+    assert.equal(F.match({...cuba,question:'Will the U.S. invade Cuba?'},act),true);
+    assert.equal(F.collect(cuba,[act], '2027-02-10').length,1);
+    assert.equal(F.status(cuba,at),'open');
+    assert.equal(F.score(cuba),null);
+    assert.deepEqual(F.collect(F.resolve(cuba,'yes','dated evidence',at),[act],at),[]);
+});
+
+test('explicit tracking overrides matching and skips original sources', () => {
+    assert.equal(F.match({...cuba,watch:{id:'other'}},act),false);
+    assert.equal(F.match({...item,watch:story},act),true);
+    assert.deepEqual(F.collect({...item,snapshot:F.snapshot(act,start)},[act],at),[]);
+});
+
+test('probability history preserves the initial Brier score and original calibration', () => {
+    const updated = F.revise(cuba,.95,'More reports',at);
+    assert.equal(updated.probability,.8);
+    assert.equal(updated.revisions[0].probability,.95);
+    assert.throws(()=>F.revise(updated,.9,'late',deadline));
+    const yes = F.resolve(updated,'yes','dated evidence',deadline);
+    assert.throws(()=>F.revise(yes,.9,'closed',at));
+    assert.equal(F.score(yes).toFixed(2),'0.04');
+    assert.deepEqual(F.calibration([yes,cuba,F.resolve(cuba,'no','deadline',deadline),
+        F.resolve(cuba,'void','ambiguous',deadline)]),[{pct:80,total:2,yes:1}]);
+});

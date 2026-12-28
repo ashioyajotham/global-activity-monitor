@@ -1086,3 +1086,11 @@ a { color: inherit; text-decoration: none; }
 #evidenceTabs .seg-tab { padding: 4px 0; line-height: 1.45; }
 #evidenceTabs [data-evtab="WATCH"] strong { color: var(--elev); }
 .queue-note { color: var(--text-2); padding: 10px 14px; font-size: 12px; line-height: 1.5; }
+
+#forecastBtn.fc-alert { color: var(--elev); border-color: var(--elev); }
+.fc-watch { margin-top: 12px; padding: 10px 12px; border-left: 2px solid var(--snap); background: var(--bg-panel); }
+.fc-watch strong, .fc-timeline small { font: 12px var(--font-mono); color: var(--snap); }
+.fc-timeline { padding-left: 22px; max-height: 36vh; overflow: auto; }
+.fc-timeline > li { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.fc-timeline ul { padding: 3px 0; list-style: none; }
+#forecastDialog .fc-row { flex-wrap: wrap; }

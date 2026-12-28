@@ -1103,6 +1103,7 @@
     state.envelope = data;
     const prior = state.activities.find(a => a.id === state.selectedId)?.storyline;
     state.activities = data.activities;
+    window.observeForecasts?.(data.activities);
     if (state.selectedId && !state.activities.some(a => a.id === state.selectedId)) {
       state.selectedId = (prior && state.activities.find(a => a.storyline?.id === prior.id && a.id === a.storyline.leadId)?.id) || null;
     }
