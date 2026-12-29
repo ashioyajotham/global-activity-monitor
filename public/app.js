@@ -940,7 +940,7 @@
           </dl>
         </div>
 
-        <button class="icon-pill" type="button" id="forecastSituation">Forecast from this dossier</button>
+        <button class="icon-pill" type="button" id="forecastSituation">Ask GAM about this dossier</button>
         ${storyPanel(act)}
         ${reviewPanel(act, articles)}
         <div id="dossierTrendSlot"></div>
