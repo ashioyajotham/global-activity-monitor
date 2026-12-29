@@ -17,11 +17,11 @@ Global Activity Monitor (GAM) groups related developments into a storyline while
 1. Start in **Storylines** to follow related developments. Switch to **Countries** for a geographic overview or **Incidents** for individual reports grouped by event.
 2. Select a map pin or feed card. The **Situation Dossier** shows sources, severity, location precision and changes in coverage. A country-level pin is approximate.
 3. Expand **Classification audit** to see which rules or model handled a report and which passages supported the decision. Flag mistakes for later review.
-4. Choose **Forecast from this dossier** to record a question, probability, deadline and resolution criteria. GAM saves the evidence available at that point and scores your decision once you resolve it.
+4. Choose **Ask GAM about this dossier** to ask a time-bound question. Inspect the dated headlines, check the inferred deadline and optionally track later developments.
 
 Storylines use the main action in a headline. A live-blog heading or a second update can mention other countries. For some leadership attacks, a local report can join a single matching bilateral storyline within six hours when the group, leadership role and one participant country agree. Each incident keeps its own evidence. Repeating a long headline under a live-blog heading adds no independent confirmation.
 
-**Read the signals separately.** Severity describes reported impact. Composite signal determines feed priority. Confirmation reflects the monitor's sourcing rules. A forecast probability is a judgment you enter yourself.
+**Read the signals separately.** Severity describes reported impact. Composite signal determines feed priority. Confirmation reflects the monitor's sourcing rules. Ask GAM provides a qualitative assessment and leaves probability unestimated.
 
 **Map pins and participants are separate.** GAM checks the headline first. The opening detail can supply a missing venue or refine the same country. A nationality alone does not establish where an attack happened. A report marked “site unverified” can join a storyline while remaining off the map. Open Classification audit to inspect the location decision.
 
@@ -46,7 +46,7 @@ Open [localhost on port 4000](http://127.0.0.1:4000). Live reporting requires ne
 | Classification | English-language rules and structured event records | Gemini triage with source excerpts |
 | Grouping | Article deduplication, text similarity and actor-based storylines | Gemini embeddings for incident matching |
 | Location | Local gazetteer, country boundaries and named places | Google geocoding for eligible places |
-| Evaluation | Replay, classification checks, storyline metrics and personal forecast scoring | Paired comparison with recorded Gemini decisions |
+| Evaluation | Replay, classification checks, storyline metrics and scoring for older numeric forecasts | Paired comparison with recorded Gemini decisions |
 
 The same interface works with a live server or scheduled GitHub Pages snapshots. Check the connection badge for the last scan, provider health and classifier coverage. See [configuration and deployment](docs/operations.md) for optional keys, storage and API routes.
 

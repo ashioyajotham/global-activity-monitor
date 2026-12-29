@@ -33,32 +33,85 @@
     } catch {}
     return `<li>${title}</li>`;
   }
-  let feed = [];
+  let feed = [], wire = [];
   const trigger = document.getElementById('forecastBtn');
   const historyKey = id => 'gam:reports:v1:' + id;
   const reports = r => JSON.parse(localStorage.getItem(historyKey(r.id)) || '[]');
   const linked = r => !storyFilter || r.snapshot?.storyline?.id === storyFilter.id ||
     r.watch?.id === storyFilter.id || reports(r).some(s => s.storyId === storyFilter.id);
-  const pending = r => !r.resolution && reports(r).some(s => !r.reviewed || s.seenAt > r.reviewed);
+  function pending(r) {
+    if (r.resolution) return false;
+    const items = reports(r);
+    if (!r.indicators?.length) return items.some(s => !r.reviewed || s.seenAt > r.reviewed);
+    return Forecast.assessment(r,items,now()).steps.some(({ report }) => !r.reviewed || report.seenAt > r.reviewed);
+  }
+  window.observeForecastWire = items => {
+    wire = items.map(s => ({ id: 'wire-' + s.id, region:'Live Wire', type:s.category,
+      topArticles:[{ id:s.id, title:s.title, url:s.url, publishedAt:s.pubDate || s.publishedAt }] }));
+    window.observeForecasts(feed);
+  };
   window.observeForecasts = activities => {
     feed = activities;
     try {
       const at = now(), all = rows();
+      let changed = false;
       for (const r of all) {
         if (r.resolution) continue;
         const old = reports(r);
-        const next = Forecast.collect(r, feed, at, old);
+        const next = Forecast.collect(r, r.mode === 'ask' || r.indicators?.length ? feed.concat(wire) : feed, at, old);
+        if (next !== old && next.some(item => !old.includes(item))) changed = true;
         if (next !== old) localStorage.setItem(historyKey(r.id), JSON.stringify(next));
       }
+      if (changed && dialog.open && body.querySelector('[data-forecast-log]')) {
+        const scroll = dialog.scrollTop;
+        log(false);
+        dialog.scrollTop = scroll;
+      } else if (changed && dialog.open) {
+        message.textContent = 'New reports available. Reopen the forecast to review them.';
+      }
       const n = all.filter(r => pending(r) || Forecast.status(r,at) === 'due').length;
-      trigger.textContent = n ? 'Forecasts · ' + n : 'Forecasts';
+      trigger.textContent = n ? 'Ask GAM · ' + n : 'Ask GAM';
       trigger.classList.toggle('fc-alert', n > 0);
       trigger.title = n ? 'Forecasts with new reports or a deadline to review' : 'Forecast log';
     } catch { trigger.title = 'Forecast tracking unavailable. Check browser storage.'; }
   };
 
+  const headings = { toward:'Early signs', away:'Counterevidence', outcome:'Possible outcome', uncertain:'Check wording' };
+
+  function fields(r = {}) {
+    const examples = { toward:'AI + benchmark record', away:'AI + replication failed', outcome:'AGI + independently verified' };
+    return `<details class="fc-signals" ${r.indicators?.length ? '' : 'open'}>
+      <summary>Signals to follow</summary>
+      <p>One headline pattern per line. Join required phrases with +. Include the subject on each line to avoid unrelated matches. These checks also search the Live Wire.</p>
+      ${Object.entries(examples).map(([kind,example]) =>
+        `<label>${headings[kind]}<textarea name="${kind}" rows="2" placeholder="${example}">${escape((r.indicators || [])
+          .filter(i => i.kind === kind).map(i => i.label).join('\n'))}</textarea></label>`).join('')}
+      <p>Changing signals rechecks retained headlines. Your original criteria stay locked.</p></details>`;
+  }
+
+  function outlook(r, detailed = false) {
+    const items = reports(r);
+    const { label, steps, due } = Forecast.assessment(r,items,now());
+    const last = steps.at(-1);
+    const earlier = r.reviewed && items.filter(s => s.seenAt <= r.reviewed);
+    const before = earlier && Forecast.assessment(r,earlier,r.reviewed).label;
+    const shift = before && before !== label && last && last.report.seenAt > r.reviewed;
+    const next = due ? 'Check what happened before the deadline. Missing coverage leaves the outcome unknown.' :
+      !r.indicators?.length ? 'Add signals to distinguish early signs from the outcome.' :
+      !steps.length ? 'No tracked milestone in the available headlines.' :
+      'Headline matches need verification against the original criteria.';
+    return `<strong>${escape(label)}</strong>
+      ${shift ? `<p>At last review · ${escape(before)}</p>` : ''}
+      ${last ? `<p>${headings[last.kind]} · ${escape(last.label)}</p>${detailed ? '' : `<p>${escape(last.report.title)}</p>`}` : ''}
+      <p>${escape(next)}</p>
+      ${detailed ? `<ol class="fc-timeline">${steps.map(({kind,label,report}) =>
+        `<li><small>${escape(date(report.seenAt))} · ${headings[kind]}</small><br>${escape(label)}
+        <ul>${sourceItem(report)}</ul></li>`).join('')}</ol>` : ''}`;
+  }
+
   function guidance(r) {
     const items = reports(r);
+    if (r.mode === 'ask') return '<p>Only record a Yes if supported by dated evidence. This question carries no numeric prediction.</p>';
     const original = Math.round(r.probability * 100);
     const yes = ((1-r.probability)**2).toFixed(3), no = (r.probability**2).toFixed(3);
     const question = /\binva(?:de|sion)\b/i.test(r.question);
@@ -71,7 +124,7 @@
 
   function replay(r) {
     const entries = [
-      { at:r.created, title:'Forecast locked · ' + Math.round(r.probability*100) + '% Yes' },
+      { at:r.created, title:r.mode === 'ask' ? 'Question asked' : 'Forecast locked · ' + Math.round(r.probability*100) + '% Yes' },
       ...(r.revisions || []).map(v => ({ at:v.at, title:Math.round(v.probability*100) + '% Yes · ' + v.reason })),
       ...reports(r).map(s => ({ at:s.seenAt, title:'Seen · ' + s.title })),
     ];
@@ -98,13 +151,16 @@
     const choices = new Map(feed.map(a => [a.storyline?.id || a.id, a.storyline?.label || a.region + ' · ' + a.type]));
     if (r.watch) choices.set(r.watch.id, r.watch.label);
     show(`<h3>${escape(r.question)}</h3><p>Deadline · ${escape(date(r.deadline))}</p>
-      <h4>Original criteria</h4><p>${escape(r.criteria)}</p>${guidance(r)}
-      ${items.length ? timeline(r) : '<p>No dated reports matched yet. Select a storyline or incident to track.</p>'}
+      ${analysis(r)}
+      <div class="fc-watch">${outlook(r,true)}</div>
+      <h4>Original criteria</h4><p>${escape(r.criteria)}</p>
+      ${items.length ? `<details><summary>All related reports · ${items.length}</summary>${timeline(r)}</details>` : '<p>No dated reports matched yet.</p>'}
       <form id="fc-watch" data-id="${escape(id)}"><label>Track a specific story or incident
       <select name="story"><option value="">Automatic matching</option>
       ${[...choices].map(([key,label]) => `<option value="${escape(key)}" ${key === r.watch?.id ? 'selected' : ''}>${escape(label)}</option>`).join('')}</select></label>
-      <button class="icon-pill">Save tracking</button></form>
-      <div class="fc-row">${button('log','Back')}${button('seen-'+escape(id),'Mark reviewed')}${button('resolve-'+escape(id),'Resolve')}</div>`);
+      ${fields(r)}<button class="icon-pill">Save tracking</button></form>
+      <details><summary>Scoring and final outcome</summary>${guidance(r)}${button('decision-'+escape(id),'Record outcome with evidence')}</details>
+      <div class="fc-row">${button('log','Back')}${button('seen-'+escape(id),'Mark reviewed')}</div>`);
     body.dataset.reviewAt = now();
   }
 
@@ -131,43 +187,67 @@
   function card(r, at) {
     const state = Forecast.status(r, at), score = Forecast.score(r);
     return `<article class="fc-card">
-      <div class="fc-row"><b>${Math.round(r.probability * 100)}% YES</b>
+      <div class="fc-row"><b>${r.mode === 'ask' ? 'GAM assessment' : Math.round(r.probability * 100) + '% YES · original'}</b>
       <span class="fc-state ${state === 'due' ? 'audit-diff' : ''}">${escape(state)}${score == null ? '' : ' · Brier ' + score.toFixed(3)}</span></div>
       <h3>${escape(r.question)}</h3><div class="fc-row"><span>Deadline · ${escape(date(r.deadline))}</span>
-      ${r.resolution ? '' : button('resolve-' + escape(r.id), 'Resolve')}</div>
+      </div>
       ${r.revisions?.length ? `<p>Latest estimate · ${Math.round(r.revisions.at(-1).probability*100)}% Yes</p>` : ''}
-      ${r.resolution ? '' : `<div class="fc-watch"><strong>${pending(r) ? 'New evidence to review' : state === 'due' ? 'Decision due' : 'Watching for reports'}</strong>
+      ${r.resolution ? '' : `<div class="fc-watch">${r.mode === 'ask' ? `<p>${escape(Forecast.brief(r,reports(r)).summary)}</p>` : ''}${outlook(r)}
+        ${pending(r) ? '<small>New reports since last review</small>' : ''}
         <p>${escape(r.watch?.label || r.snapshot?.storyline?.label || 'Automatic matching')} · ${reports(r).length} related reports</p>
-        ${reports(r).length ? `<p>${escape(reports(r)[0].title)}</p>` : ''}
-        <div class="fc-row">${button('review-'+escape(r.id),'Review evidence')}${state === 'open' ? button('revise-'+escape(r.id),'Revise estimate') : ''}</div></div>`}
+        ${reports(r).length && !r.indicators?.length ? `<p>${escape(reports(r)[0].title)}</p>` : ''}
+        <div class="fc-row">${button('review-'+escape(r.id),'Evidence & tracking')}${state === 'open' && r.mode !== 'ask' ? button('revise-'+escape(r.id),'Revise estimate') : ''}</div></div>`}
       <details><summary>Criteria and evidence</summary>${describe(r)}</details></article>`;
   }
-  function log() {
-    window.observeForecasts(feed);
+  function log(scan = true) {
+    if (scan) window.observeForecasts(feed);
     const all = rows().filter(linked), at = now(), stats = Forecast.summary(all, at);
     const order = { due: 0, open: 1, yes: 2, no: 2, void: 2 };
     all.sort((a,b) => order[Forecast.status(a,at)] - order[Forecast.status(b,at)] || a.deadline.localeCompare(b.deadline));
-    show(`${storyFilter ? `<div class="fc-row"><b>${escape(storyFilter.label)}</b>${button('all','All forecasts')}</div>` : ''}<div class="fc-stats">${[['Open',stats.open],['Due',stats.due],['Scored',stats.n],['Mean Brier',stats.brier?.toFixed(3) ?? '—']]
-      .map(([k,v]) => `<div>${k}<strong>${v}</strong></div>`).join('')}</div>
-      <p>GAM checks reports while this page is open. You decide the outcome. Only the original probability is scored.</p>
-      ${stats.n ? `<details><summary>Calibration · ${stats.n} scored</summary>${Forecast.calibration(all).map(b =>
-        `<p>${b.pct}% forecasts · ${b.yes} of ${b.total} occurred (${Math.round(100*b.yes/b.total)}%)</p>`).join('')}</details>` : ''}
-      <p>Lower Brier is better. Only resolved Yes and No count. Voided · ${stats.void}</p>
-      <div class="fc-row">${storyFilter ? '' : button('new','New forecast')}${all.length ? button('export','Export JSON') : ''}</div>
-      ${all.map(r => card(r,at)).join('') || (storyFilter ? '<p>No linked forecasts. Create one from a dossier in this storyline.</p>' : '<p>Start from a dossier to capture its sources, or enter a standalone question.</p>')}`);
+    show(`${storyFilter ? `<div class="fc-row"><b>${escape(storyFilter.label)}</b>${button('all','All forecasts')}</div>` : ''}
+      <div class="fc-row">${storyFilter ? '' : button('new','Ask another question')}${all.length ? button('export','Export JSON') : ''}</div>
+      <p data-forecast-log>${stats.open} open · ${stats.due} due · Watching incoming headlines while GAM is open.</p>
+      ${stats.n ? `<details><summary>Original estimates · ${stats.n} scored · mean Brier ${stats.brier.toFixed(3)}</summary>
+        ${Forecast.calibration(all).map(b => `<p>${b.pct}% forecasts · ${b.yes} of ${b.total} occurred</p>`).join('')}
+        <p>Only original numeric predictions count. Lower Brier is better.</p></details>` : ''}
+
+      ${all.map(r => card(r,at)).join('') || (storyFilter ? '<p>No linked forecasts. Create one from a dossier in this storyline.</p>' : '<p>Ask a question to start tracking developments.</p>')}`);
   }
-  function compose() {
+  function analysis(r) {
+    const updates = reports(r);
+    const { summary,watch,findings } = Forecast.brief(r,updates);
+    return `<div class="fc-watch"><strong>GAM assessment</strong><p>${escape(summary)}</p>
+      <p>${escape(watch)}</p><small>Probability unavailable · no validated base rate</small></div>
+      <h4>Evidence behind the assessment</h4>
+      ${findings.map(({label,report}) => `<div class="fc-watch"><small>${escape(label)} · ${updates.includes(report) ? 'Since tracking' : 'Already reported'} · ${escape(date(report.publishedAt))}</small>
+        <ul>${sourceItem(report)}</ul></div>`).join('') || '<p>No matching reports in the available feed.</p>'}
+      ${r.baseline?.length ? `<details><summary>At the time of asking · ${r.baseline.length} reports</summary><ul>${r.baseline.map(sourceItem).join('')}</ul></details>` : ''}`;
+  }
+
+  function compose(input = {}) {
+    draft = null;
     show(`<form id="fc-create">
       ${context ? `<div class="fc-card"><b>${escape(context.region)} · ${escape(context.category)}</b><p>${escape(context.headline)}</p></div>` : ''}
-      ${context?.storyline ? `<p>Linked to ${escape(context.storyline.label)} · ${context.storyline.developments.length} developments</p>` : ''}
-      <label>Yes or no question<input name="question" required maxlength="300" placeholder="Will the government formally adopt the policy?"></label>
-      <div class="fc-fields"><label>Probability of Yes (%)<input name="probability" type="number" required min="0" max="100" step="1" placeholder="0–100"></label>
-      <label>Deadline · ${escape(Intl.DateTimeFormat().resolvedOptions().timeZone)}<input name="deadline" type="datetime-local" required></label></div>
-      <label>Resolution criteria<textarea name="criteria" required maxlength="1200" rows="4" placeholder="Specify what counts, which sources qualify and how to handle ambiguity."></textarea></label>
-      <p>Saving locks the question, probability, deadline and criteria. Your probability is independent of GAM severity.</p>
-      <div class="fc-row">${button('log','Back to log')}<button class="icon-pill fc-primary">Lock forecast</button></div>
+      <label>What do you want to know?<textarea name="question" rows="3" maxlength="300" required placeholder="Will the US invade Cuba by January 3?">${escape(input.question)}</textarea></label>
+      <label>Deadline override · ${escape(Intl.DateTimeFormat().resolvedOptions().timeZone)}<input name="deadline" type="datetime-local" value="${escape(input.deadline)}"></label>
+      <p>Include a date or a window such as “within 48 hours”. Otherwise GAM uses seven days. Check the deadline before tracking.</p>
+      <details><summary>Define what counts (optional)</summary>
+      <label>Outcome criteria<textarea name="criteria" maxlength="1200" rows="3">${escape(input.criteria)}</textarea></label></details>
+      <div class="fc-row">${button('log','Tracked questions')}<button class="icon-pill fc-primary">Ask GAM</button></div>
     </form>`);
   }
+
+  let draft = null;
+  function preview(input) {
+    const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+    const r = Forecast.ask({ ...input, snapshot:context },now(),id,feed.concat(wire));
+    draft = { r,input };
+    show(`<h3>${escape(r.question)}</h3><p>Through ${escape(date(r.deadline))} · ${escape(Intl.DateTimeFormat().resolvedOptions().timeZone)}</p>
+      ${analysis(r)}
+      <p>Uses headlines from the current dossiers and Live Wire. Tracking starts from this assessment and runs while GAM is open.</p>
+      <div class="fc-row">${button('edit','Edit question')}<button type="button" data-fc="track" class="icon-pill fc-primary">Track this question</button></div>`);
+  }
+
   function resolution(id) {
     const record = read(id);
     const early = Forecast.status(record, now()) === 'open';
@@ -184,14 +264,23 @@
     storyFilter = null;
     context = snapshot;
     dialog.showModal();
-    attempt(snapshot ? compose : log);
+    attempt(() => snapshot || !rows().length ? compose() : log());
   }
   document.getElementById('forecastBtn').onclick = () => open(null);
   dialog.querySelector('.fc-close').onclick = () => dialog.close();
-  dialog.addEventListener('close', () => { body.replaceChildren(); context = null; });
+  dialog.addEventListener('close', () => { body.replaceChildren(); context = null; draft = null; });
   dialog.addEventListener('keydown', e => e.stopPropagation());
   body.addEventListener('click', e => attempt(() => {
     const action = e.target.closest('[data-fc]')?.dataset.fc;
+    if (action === 'edit' && draft) compose(draft.input);
+    if (action === 'track' && draft) {
+      if (draft.r.deadline <= now()) throw Error('The deadline passed. Edit the question.');
+      const id = draft.r.id;
+      save(draft.r);
+      draft = null;
+      window.observeForecasts(feed);
+      review(id);
+    }
     if (action === 'all') { storyFilter = null; log(); }
     if (action === 'log') log();
     if (action === 'new') { context = null; compose(); }
@@ -201,7 +290,7 @@
       save({ ...read(action.slice(5)), reviewed: body.dataset.reviewAt });
       log();
     }
-    if (action?.startsWith('resolve-')) resolution(action.slice(8));
+    if (action?.startsWith('decision-')) resolution(action.slice(9));
     if (action === 'export') {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([JSON.stringify(rows().filter(linked).map(r => ({ ...r, reports: reports(r) })), null, 2)], { type: 'application/json' }));
@@ -215,12 +304,11 @@
     attempt(() => {
       const form = e.target, data = Object.fromEntries(new FormData(form));
       if (form.id === 'fc-create') {
-        const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
-        save(Forecast.create({ ...data, probability: Number(data.probability) / 100, snapshot: context }, now(), id));
+        return preview(data);
       } else if (form.id === 'fc-watch') {
         const r = read(form.dataset.id);
         if (r.resolution) throw Error('Forecast already resolved.');
-        save({ ...r, watch: data.story ? { id: data.story, label: form.elements.story.selectedOptions[0].textContent } : null });
+        save({ ...r, reviewed: null, indicators: Forecast.indicators(data), watch: data.story ? { id: data.story, label: form.elements.story.selectedOptions[0].textContent } : null });
       } else if (form.id === 'fc-revise') {
         save(Forecast.revise(read(form.dataset.id), Number(data.probability)/100, data.reason, now()));
       } else save(Forecast.resolve(read(form.dataset.id), data.outcome, data.evidence, now()));

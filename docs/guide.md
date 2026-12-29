@@ -30,7 +30,7 @@ The feed starts in **Storylines**. Expand a card for its active developments in 
 
 - **Countries** gives one overview per known geographic parent, even across unrelated issues. Reports with no clear country remain separate. Country grouping does not create map coordinates.
 - **Incidents** restores the individual feed. Distinct named places are protected from accidental corroboration through shared incident keys.
-- **Forecast from this dossier** records the selected incident and the current storyline context. Open **Linked forecasts** on any member to review or export forecasts for that episode. The forecast stays in the local log when the feed expires. Earlier forecasts can match incoming reports or be linked manually.
+- **Ask GAM about this dossier** records the selected incident and the current storyline context. Open **Linked forecasts** on any member to review or export forecasts for that episode. The forecast stays in the local log when the feed expires. Earlier forecasts can match incoming reports or be linked manually.
 
 ### How the lead changes
 
@@ -40,14 +40,14 @@ The initial lead maximizes incident severity × verification weight × category 
 
 Continuity uses the existing identities history with a 48-hour maximum gap. Timelines show active members only. Different crises between the same actors can still group together. Ambiguous locations, missing actors and multilateral cases can fragment. The country view and raw incident view remain available for inspection.
 
-## Forecast log
+## Ask GAM
 
-Open **Forecasts** for the complete browser-local log, or use **Forecast from this dossier** to save a copy of the current headline, source references, category, event record and severity with a forecast. A saved forecast remains available after its dossier disappears. No key or additional inference is required.
+Start from **Ask GAM** or **Ask GAM about this dossier**. With saved questions, use **Ask another question**. Ask “Will the US invade Cuba by January 3?” or “Will talks resume within 48 hours?” No odds or watch terms are required. Enter an optional deadline override and define what counts if a term is ambiguous.
 
-1. Define a binary event with a deadline. For example, ask whether a specific policy will be published by a set date. Define the qualifying evidence before saving.
-2. Enter your probability of Yes, from 0 to 100%. The monitor does not convert severity into probability. Times use the browser timezone and are stored in UTC. The interface locks each forecast on creation.
-3. Record an observed Yes with evidence, or wait until the deadline to submit No or Void. Missing data should be marked Void when the outcome cannot be established. A due forecast stays unscored until you decide.
-4. The mean Brier score averages (probability − outcome)² over resolved binary questions. A 70% forecast scores 0.09 for Yes or 0.49 for No. Lower is better. Open, due and void questions are excluded. This measures your recorded forecasts, not automated model accuracy.
+- GAM previews an answer before saving. Check the deadline in your browser timezone. A date without a year uses the next occurrence. “By 2030” includes the end of 2030. “Before” excludes the specified date. Basic English day, hour and week windows work. Without a detected window the default is seven days. Use the override for unsupported language.
+- The preview uses up to 12 recent dated reports from the past 48 hours, including the selected incident, its storyline, and matching words in dossier or Live Wire headlines. It uses literal matches and a small English vocabulary. It can miss synonyms or include unrelated developments. Inspect the linked reports. A report of an airstrike alone cannot establish a ground invasion.
+- **Track this question** saves the initial assessment inputs. Only later reports enter the update timeline. **Evidence & tracking** opens the updated analysis. Reports suggesting further activity, a pause, or speculation are cues for review. GAM cannot reliably infer the event date, a future probability or the most likely day.
+- Recording an outcome requires evidence. An observed Yes can close early. After the deadline choose No if appropriate or Void when unknown. No outcome is inferred from silence. New questions have no numeric estimate and never enter Brier scores. Older saved predictions keep their original odds, revision history and calibration.
 
 Export JSON before clearing browser storage. Records stay in local storage on the current web origin and browser profile. They do not sync across devices. People and scripts with access to that origin can read or change them. Device timestamps are not independent proof of preregistration.
 
@@ -87,10 +87,27 @@ Switch to Countries to browse distinct events in one place together. A strike an
 
 ### Reviewing an active forecast
 
-While the page is open, GAM checks incoming dossiers and the current feed when you open the log. The Forecasts badge counts questions with unseen reports or a deadline awaiting review. Reopen the log for the latest evidence. A report can be related even if it disputes the predicted event.
+While the page is open, GAM checks incoming dossiers and the current feed when you open the log. The Ask GAM badge counts questions with new signals or a deadline awaiting review. Without watch terms it counts questions with unseen reports instead. Reopen the log for the latest evidence. A report can be related even if it disputes the predicted event.
 
-- Dossier forecasts follow their incident and storyline. Standalone questions can match both names in a two-party storyline, including US for United States. Use **Review evidence** to pin a particular story or incident if matching misses or misreads your question. Switching tracking keeps earlier evidence.
+- Dossier forecasts follow their incident and storyline. Standalone questions can match both names in a two-party storyline, including US for United States. Use **Evidence & tracking** to pin a particular story or incident if matching misses or misreads your question. Switching tracking keeps earlier evidence.
 - Only dated source articles published after creation through the deadline qualify. The newest 60 distinct report IDs are retained locally per forecast. A changed headline at the same ID does not count twice. The browser cannot collect expired reports it never received. **Mark reviewed** acknowledges updates without closing the forecast.
 - Compare publication dates with **Replay by observation time** to see when this browser first saw each retained report. Verify the actual event date separately. If the question asks about invasion, decide in advance whether an air raid counts.
-- **Revise estimate** appends a timestamped probability and reason until the deadline. Only the locked original counts for Brier and calibration. Calibration groups binary outcomes by original percentage and shows the sample size. One result cannot establish calibration.
+- For older numeric forecasts, **Revise estimate** appends a timestamped probability and reason until the deadline. Only the locked original counts for Brier and calibration. Calibration groups binary outcomes by original percentage and shows the sample size. One result cannot establish calibration.
 - Forecasts, revisions and captured source references stay in this browser and are included in JSON exports. Tracking requires no API key and never sends your question to Gemini. Evidence review remains manual.
+
+
+### Signals to follow
+
+Open **Ask GAM → Evidence & tracking** after tracking a question. Each line describes a headline to watch. Use + to require every phrase in the same headline, in either order. Add another line for a different wording. These are literal whole phrases, so include singular and plural forms separately. Signals also scan Live Wire headlines outside the selected dossier.
+
+For “AGI by 2030”, first define the evaluation and the independent reviewer that would qualify. A sample watch might include:
+
+| Field | Example line | Interpretation |
+| --- | --- | --- |
+| Early signs | `AI + benchmark record` | A capability result worth investigating |
+| Counterevidence | `AI + failed replication` | A finding to check against the earlier result |
+| Possible outcome | `AGI + independently verified` | Read the source and verify that it meets the locked criteria |
+
+The assessment shows the first retained report per signal and flags changes since review. Both directions yield mixed signals. A question, denial or speculation can trigger a wording warning. This heuristic can miss nuance. It cannot infer statistical drift, assign new odds or establish an outcome. GAM's public feeds may miss specialist reporting. Adding signals rechecks retained reports and currently available feeds only.
+
+A deadline without qualifying evidence leaves the outcome unclear. Use **Evidence & tracking → Scoring and final outcome** for an optional documented decision. Changing watch terms never changes the scoring criteria.

@@ -92,3 +92,80 @@ test('probability history preserves the initial Brier score and original calibra
     assert.deepEqual(F.calibration([yes,cuba,F.resolve(cuba,'no','deadline',deadline),
         F.resolve(cuba,'void','ambiguous',deadline)]),[{pct:80,total:2,yes:1}]);
 });
+
+test('a standalone long-horizon watch tracks distinct early signs, setbacks and contested outcomes', () => {
+    const r = F.create({ ...input, question:'AGI by 2030?', deadline:'2030-12-31T23:59:00Z',
+        toward:'AI + benchmark record', away:'AI + failed replication',
+        outcome:'AGI + independently verified' },start,'agi');
+    const source = (id,title) => ({id,title,publishedAt:at});
+    const search = (...titles) => F.collect(r,[{topArticles:titles.map((t,i)=>source(String(i),t))}],at);
+    const good = 'New benchmark record for AI';
+    const bad = 'AI trial reports failed replication';
+    const observed = 'AGI independently verified by testing lab';
+    const denied = 'Lab denies AGI independently verified';
+    const assess = (...titles) => F.assessment(r,search(...titles),at);
+    assert.equal(assess('AI advances','benchmark record','Rail benchmark record').label,'Monitoring');
+    assert.equal(assess(good,good).steps.length,1);
+    assert.equal(assess(good).label,'Early signal toward Yes');
+    assert.equal(assess(bad).label,'Counterevidence reported');
+    assert.equal(assess(good,bad).label,'Mixed signals');
+    assert.equal(assess(observed).label,'Possible outcome reported');
+    for (const title of [denied,observed+'?', 'Could AGI be independently verified?'])
+        assert.equal(assess(title).label,'Uncertain report');
+    assert.equal(F.assessment(r, [],r.deadline).label,'Deadline passed · outcome unclear');
+    assert.equal(F.score(r),null);
+    assert.equal(r.probability,.7);
+    assert.throws(()=>F.indicators({outcome:'AGI + '}));
+});
+
+test('a strike does not match the invasion milestone and never auto-scores', () => {
+    const r = {...cuba, indicators:F.indicators({toward:'Cuba + strike',outcome:'Cuba + ground invasion'})};
+    const hits = F.collect(r,[{...act,topArticles:[{id:'a',title:'US strike on Cuba',publishedAt:at}]}],at);
+    assert.equal(F.assessment(r,hits,at).label,'Early signal toward Yes');
+    assert.equal(F.status(r,at),'open');
+    assert.equal(F.score(r),null);
+});
+
+test('Ask GAM reads local calendar deadlines, relative windows and explicit overrides', () => {
+    const ask = (question, deadline) => F.ask({question, deadline},at,'q',[]);
+    const jan = new Date(2027,0,3,23,59,59,999).toISOString();
+    for (const phrase of ['3rd January','January 3','Jan 3, 2027','2027-01-03']) {
+        assert.equal(ask('Will the US invade Cuba by '+phrase+'?').deadline,jan);
+    }
+    assert.equal(ask('AGI by 2030?').deadline,new Date(2030,11,31,23,59,59,999).toISOString());
+    assert.equal(ask('Will talks resume within 48 hours?').deadline,'2026-12-30T12:00:00.000Z');
+    assert.equal(ask('Will talks resume?').deadline,'2027-01-04T12:00:00.000Z');
+    assert.equal(ask('Will talks resume by tomorrow?',deadline).deadline,item.deadline);
+    assert.throws(()=>ask('Will talks resume by February 30?'));
+    assert.throws(()=>ask('Will talks resume by 2025?'));
+});
+
+test('current context stays separate from subsequent updates and probability remains absent', () => {
+    const question = 'Is America likely to invade Cuba by January 3?';
+    const source = (id,title,publishedAt=at) => ({ id,title,publishedAt,url:'https://example.org/'+id });
+    const news = (...topArticles) => [{id:'a',topArticles}];
+    const strike = source('a','US launches strikes on Cuba');
+    const r = F.ask({question},at,'ask',news(strike,source('b','US invades Iraq'),
+        source('c','Cuba news',start),source('d','US strikes Cuba','2027-01-01')));
+    assert.deepEqual(r.baseline.map(s=>s.id),['a']);
+    assert.match(F.brief(r,[]).summary,/strikes/);
+    assert.equal(r.probability,null);
+    const later = '2026-12-29T12:00:00Z';
+    const updates = F.collect(r,news({...strike,publishedAt:later},
+        source('e','US resumes strikes on Cuba',later),source('f','US and Cuba agree truce',later)),later);
+    assert.deepEqual(updates.map(s=>s.id),['e','f']);
+    assert.match(F.brief(r,updates).summary,/both/);
+    const resolved = F.resolve(r,'yes','Test outcome',later);
+    assert.equal(F.summary([resolved],later).n,0);
+    assert.equal(F.score(resolved),null);
+    assert.deepEqual(F.calibration([resolved]),[]);
+    assert.throws(()=>F.revise(r,.5,'edit',later));
+});
+
+test('Ask GAM abstains on missing reports and isolates speculative headlines', () => {
+    const question = 'Will America invade Cuba?';
+    const r = F.ask({question},at,'ask',[]);
+    assert.match(F.brief(r,[]).summary,/unknown/);
+    const denial = F.brief(r,[{title:'US denies plans for ground invasion of Cuba'}]);
+    assert.equal(denial.findings[0].label,'Uncertain wording');
+});
