@@ -929,6 +929,8 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
         const corroborated = proposed > 0 && supporting.length >= 2;
         const confirmed = proposed > 0 && (corroborated || hasAuthoritative) && !!representative.location;
         const score = proposed || null;
+        const drivers = eligible.filter(a => score && a.classification.score === score)
+            .sort((a,b) => a.id.localeCompare(b.id));
         const evidenceState = confirmed ? 'confirmed' : 'developing';
         const confidence = hasAuthoritative ? 'authoritative' : confirmed ? 'corroborated' : 'unconfirmed';
         const newestEvidenceAt = eligible.map(a => a.publishedAt).filter(Boolean).sort().at(-1) || null;
@@ -985,6 +987,7 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
             brief,
             highlights,
             severityReason,
+            scoreBasis: drivers.length ? { id: drivers[0].id, ties: drivers.length } : null,
             corroborationLabel,
             parties,
             participants: representative.participants,

@@ -125,6 +125,7 @@ async function main() {
         const alerts = advanceAlerts(result.situations, db.getState('alertState', {}), { successful: coreHealthy, now: timestamp });
         const health = { status: coreHealthy ? 'ok' : 'partial', sources, audit: result.audit, triage: triageStats };
         db.storeCycle(result, health, alerts.state, alerts.alerts, timestamp, gdeltResult.providerResponses || []);
+        if (!dryRun) db.cleanup(30, timestamp);
 
         const cfg = llmConfig();
         const triageLookup = cfg.apiKey ? ((_, article) => db.getCachedTriage(triageKey(article), cfg.model)) : null;

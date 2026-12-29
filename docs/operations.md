@@ -84,3 +84,5 @@ Run `node scripts/check-responsiveness.js` locally to exercise a cold start with
 One worker performs ranking and scan computation. SQLite remains on the server thread. News reads use the last successful ranking, refreshed on feed and situation updates. Priority and breaking status reflect the ranking time. Expired reports are filtered on read.
 
 On the live backend inspect `/api/health` during startup and after a full scan. Under `performance`, `scanMs` is elapsed discovery time including provider waits and is null until a scan finishes. `workerMs` shows the latest elapsed time per task including queueing. `rssMiB` covers the whole process. `loopP99Ms` and `loopMaxMs` measure main-thread delay since startup. Compare with uptime and lastFetch to distinguish slow scans from restarts. Check host logs for memory limits if uptime resets.
+
+See [history and severity review](severity-history.md) for compact retention, off-host sampling and reviewer instructions.

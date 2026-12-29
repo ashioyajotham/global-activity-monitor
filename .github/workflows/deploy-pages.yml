@@ -64,3 +64,19 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      # Capture only public observations, never the SQLite file or provider responses.
+      - name: Sample completed scans outside Render
+        continue-on-error: true
+        env:
+          MONITOR_API_URL: ${{ vars.MONITOR_API_URL }}
+        run: node scripts/archive-scan.js
+
+      - name: Retain sampled incident and storyline history
+        if: hashFiles('observations.json') != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gam-history-${{ github.run_id }}-${{ github.run_attempt }}
+          path: observations.json
+          retention-days: 90

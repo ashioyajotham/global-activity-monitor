@@ -1,6 +1,7 @@
 'use strict';
 const Database = require('better-sqlite3');
 const path = require('node:path');
+const { observation } = require('./observation');
 let db;
 
 function init(filename = process.env.DB_PATH || path.join(__dirname, 'monitor.db')) {
@@ -23,6 +24,13 @@ function init(filename = process.env.DB_PATH || path.join(__dirname, 'monitor.db
         CREATE TABLE IF NOT EXISTS article_embeddings(article_id TEXT NOT NULL, model TEXT NOT NULL, dim INTEGER NOT NULL, vector BLOB NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(article_id, model));
         CREATE INDEX IF NOT EXISTS evidence_run_time ON evidence_runs(recorded_at);
         CREATE INDEX IF NOT EXISTS evidence_snapshot_id ON evidence_snapshots(situation_id);
+        CREATE TABLE IF NOT EXISTS history_segments(
+            id INTEGER PRIMARY KEY, incident TEXT NOT NULL, story TEXT, version TEXT NOT NULL,
+            first_at TEXT NOT NULL, last_at TEXT NOT NULL, samples INTEGER NOT NULL, data TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS history_incident ON history_segments(incident,id);
+        CREATE INDEX IF NOT EXISTS history_story ON history_segments(story,last_at);
+        CREATE INDEX IF NOT EXISTS history_time ON history_segments(last_at);
+        INSERT OR IGNORE INTO schema_migrations VALUES(7, datetime('now'));
         INSERT OR IGNORE INTO schema_migrations VALUES(6, datetime('now'));
     `);
     return db;
@@ -37,10 +45,36 @@ function setState(key, value) {
     db.prepare('INSERT INTO evidence_state VALUES(?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data').run(key, JSON.stringify(value));
 }
 
+// Independent of raw snapshot pruning. Only adjacent identical observations
+// may share a segment. Missing scans and episode/lead changes break continuity.
+function recordHistory(situations, version, now, runId) {
+    const prior = db.prepare('SELECT recorded_at FROM evidence_runs WHERE id < ? ORDER BY id DESC LIMIT 1').get(runId);
+    const gap = Date.parse(now) - Date.parse(prior?.recorded_at);
+    const last = db.prepare('SELECT * FROM history_segments WHERE incident=? ORDER BY id DESC LIMIT 1');
+    const extend = db.prepare('UPDATE history_segments SET last_at=?,samples=samples+1 WHERE id=?');
+    const add = db.prepare('INSERT INTO history_segments(incident,story,version,first_at,last_at,samples,data) VALUES(?,?,?,?,?,1,?)');
+    for (const s of situations) {
+        const row = observation(s);
+        const data = JSON.stringify(row);
+        const old = last.get(s.id);
+        if (old && old.version === version && old.data === data && gap > 0 && gap <= 30*60000 &&
+            old.last_at === prior.recorded_at && old.first_at.slice(0,10) === now.slice(0,10)) {
+            extend.run(now,old.id);
+        } else add.run(s.id,row.story,version,now,now,data);
+    }
+}
+
+function historyFor(id, story = false) {
+    const column = story ? 'story' : 'incident';
+    return db.prepare(`SELECT * FROM history_segments WHERE ${column}=? ORDER BY first_at,id`).all(id)
+        .map(({version,first_at,last_at,samples,data}) => ({version,first_at,last_at,samples,...JSON.parse(data)}));
+}
+
 function storeCycle({ articles, situations, pipelineVersion }, health, alertState, alerts, now, providerResponses = []) {
     return db.transaction(() => {
         const run = db.prepare('INSERT INTO evidence_runs(recorded_at,version,health) VALUES(?,?,?)').run(now, pipelineVersion, JSON.stringify(health));
         const runId = Number(run.lastInsertRowid);
+        recordHistory(situations, pipelineVersion, now, runId);
         const providerInsert = db.prepare('INSERT INTO provider_responses(run_id,provider_id,data) VALUES(?,?,?)');
         for (const response of providerResponses) providerInsert.run(runId, response.id, JSON.stringify(response));
         const articleInsert = db.prepare('INSERT INTO evidence_articles VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,last_seen=excluded.last_seen');
@@ -172,12 +206,13 @@ function getStats() {
         embedded: db.prepare('SELECT count(*) n FROM article_embeddings').get().n,
         geocoded: db.prepare('SELECT count(*) n FROM geocode_cache').get().n,
         escalations: db.prepare('SELECT count(*) n FROM evidence_alerts').get().n,
-        schemaVersion: 6,
+        schemaVersion: 7,
     };
 }
 
 function cleanup(days = 30, now = new Date().toISOString()) {
     db.transaction(() => {
+        db.prepare("DELETE FROM history_segments WHERE last_at < ?").run(new Date(Date.parse(now) - 365 * 86400000).toISOString());
         const cutoffClause = `SELECT id FROM evidence_runs WHERE julianday(recorded_at)<julianday(?,?)`;
         db.prepare(`DELETE FROM provider_responses WHERE run_id IN (${cutoffClause})`).run(now, `-${days} days`);
         db.prepare(`DELETE FROM evidence_links WHERE run_id IN (${cutoffClause})`).run(now, `-${days} days`);
@@ -190,7 +225,7 @@ function cleanup(days = 30, now = new Date().toISOString()) {
 function close() { if (db) { db.close(); db = null; } }
 
 module.exports = {
-    init, close, getState, setState, storeCycle, getTrend, getRecentMomentum, getCountryBaselines,
+    init, close, historyFor, getState, setState, storeCycle, getTrend, getRecentMomentum, getCountryBaselines,
     getAlerts, getCachedGeocode, setCachedGeocode, getCachedTriage, setCachedTriage,
     getCachedEmbedding, setCachedEmbedding, getStats, cleanup,
 };
