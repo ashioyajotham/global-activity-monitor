@@ -902,6 +902,7 @@
     const highlights = (act.highlights || []).map(h => `<span class="signal-chip">${escapeHtml(h)}</span>`).join('');
     const parties = (act.parties || []).map(p => `<span class="actor-chip">${escapeHtml(p)}</span>`).join('');
     const articles = act.topArticles || [];
+    const driver = articles.find(a => a.id === act.scoreBasis?.id);
 
     el.dossierView.innerHTML = `
       <div class="dossier-pad">
@@ -921,6 +922,12 @@
           </div>
         </div>
 
+        ${driver ? `<details class="audit-item">
+          <summary>Why ${Number(act.score).toFixed(1)}/10? · ${escapeHtml(driver.classification?.engine)}</summary>
+          <p>Highest eligible severity · ${Number(act.scoreBasis.ties)} report(s) at this level. This is a provisional impact rating, not a probability.</p>
+          <a href="${escapeHtml(safeUrl(driver.url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(driver.title)}</a>
+          <p>${escapeHtml([driver.classification?.model, ...(driver.classification?.reasons || [])].filter(Boolean).join(' · '))}</p>
+        </details>` : ''}
         <div class="dossier-brief">${escapeHtml(act.brief || act.description || act.headline || 'No summary available.')}</div>
 
         ${(highlights || parties) ? `
