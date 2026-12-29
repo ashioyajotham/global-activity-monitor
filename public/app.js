@@ -1114,6 +1114,7 @@
     if (!Array.isArray(items)) return;
     if (items.length === 0 && state.news.length > 0 && useStaticSnapshot) return;
     state.news = items;
+    window.observeForecastWire?.(items);
     renderWire();
   }
 

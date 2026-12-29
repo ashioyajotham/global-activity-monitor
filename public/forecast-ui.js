@@ -33,22 +33,41 @@
     } catch {}
     return `<li>${title}</li>`;
   }
-  let feed = [];
+  let feed = [], wire = [];
   const trigger = document.getElementById('forecastBtn');
   const historyKey = id => 'gam:reports:v1:' + id;
   const reports = r => JSON.parse(localStorage.getItem(historyKey(r.id)) || '[]');
   const linked = r => !storyFilter || r.snapshot?.storyline?.id === storyFilter.id ||
     r.watch?.id === storyFilter.id || reports(r).some(s => s.storyId === storyFilter.id);
-  const pending = r => !r.resolution && reports(r).some(s => !r.reviewed || s.seenAt > r.reviewed);
+  function pending(r) {
+    if (r.resolution) return false;
+    const items = reports(r);
+    if (!r.indicators?.length) return items.some(s => !r.reviewed || s.seenAt > r.reviewed);
+    return Forecast.assessment(r,items,now()).steps.some(({ report }) => !r.reviewed || report.seenAt > r.reviewed);
+  }
+  window.observeForecastWire = items => {
+    wire = items.map(s => ({ id: 'wire-' + s.id, region:'Live Wire', type:s.category,
+      topArticles:[{ id:s.id, title:s.title, url:s.url, publishedAt:s.pubDate || s.publishedAt }] }));
+    window.observeForecasts(feed);
+  };
   window.observeForecasts = activities => {
     feed = activities;
     try {
       const at = now(), all = rows();
+      let changed = false;
       for (const r of all) {
         if (r.resolution) continue;
         const old = reports(r);
-        const next = Forecast.collect(r, feed, at, old);
+        const next = Forecast.collect(r, r.indicators?.length ? feed.concat(wire) : feed, at, old);
+        if (next !== old && next.some(item => !old.includes(item))) changed = true;
         if (next !== old) localStorage.setItem(historyKey(r.id), JSON.stringify(next));
+      }
+      if (changed && dialog.open && body.querySelector('.fc-stats')) {
+        const scroll = dialog.scrollTop;
+        log(false);
+        dialog.scrollTop = scroll;
+      } else if (changed && dialog.open) {
+        message.textContent = 'New reports available. Reopen the forecast to review them.';
       }
       const n = all.filter(r => pending(r) || Forecast.status(r,at) === 'due').length;
       trigger.textContent = n ? 'Forecasts · ' + n : 'Forecasts';
@@ -56,6 +75,39 @@
       trigger.title = n ? 'Forecasts with new reports or a deadline to review' : 'Forecast log';
     } catch { trigger.title = 'Forecast tracking unavailable. Check browser storage.'; }
   };
+
+  const headings = { toward:'Early signs', away:'Counterevidence', outcome:'Possible outcome', uncertain:'Check wording' };
+
+  function fields(r = {}) {
+    const examples = { toward:'AI + benchmark record', away:'AI + replication failed', outcome:'AGI + independently verified' };
+    return `<details class="fc-signals" ${r.indicators?.length ? '' : 'open'}>
+      <summary>Signals to follow</summary>
+      <p>One headline pattern per line. Join required phrases with +. Include the subject on each line to avoid unrelated matches. These checks also search the Live Wire.</p>
+      ${Object.entries(examples).map(([kind,example]) =>
+        `<label>${headings[kind]}<textarea name="${kind}" rows="2" placeholder="${example}">${escape((r.indicators || [])
+          .filter(i => i.kind === kind).map(i => i.label).join('\n'))}</textarea></label>`).join('')}
+      <p>Changing signals rechecks retained headlines. Your original criteria and odds stay locked.</p></details>`;
+  }
+
+  function outlook(r, detailed = false) {
+    const items = reports(r);
+    const { label, steps, due } = Forecast.assessment(r,items,now());
+    const last = steps.at(-1);
+    const earlier = r.reviewed && items.filter(s => s.seenAt <= r.reviewed);
+    const before = earlier && Forecast.assessment(r,earlier,r.reviewed).label;
+    const shift = before && before !== label && last && last.report.seenAt > r.reviewed;
+    const next = due ? 'Check what happened before the deadline. Missing coverage leaves the outcome unknown.' :
+      !r.indicators?.length ? 'Add signals to distinguish early signs from the outcome.' :
+      !steps.length ? 'No tracked milestone in the available headlines.' :
+      'Headline matches need verification against the original criteria.';
+    return `<strong>${escape(label)}</strong>
+      ${shift ? `<p>At last review · ${escape(before)}</p>` : ''}
+      ${last ? `<p>${headings[last.kind]} · ${escape(last.label)}</p>${detailed ? '' : `<p>${escape(last.report.title)}</p>`}` : ''}
+      <p>${escape(next)}</p>
+      ${detailed ? `<ol class="fc-timeline">${steps.map(({kind,label,report}) =>
+        `<li><small>${escape(date(report.seenAt))} · ${headings[kind]}</small><br>${escape(label)}
+        <ul>${sourceItem(report)}</ul></li>`).join('')}</ol>` : ''}`;
+  }
 
   function guidance(r) {
     const items = reports(r);
@@ -98,13 +150,15 @@
     const choices = new Map(feed.map(a => [a.storyline?.id || a.id, a.storyline?.label || a.region + ' · ' + a.type]));
     if (r.watch) choices.set(r.watch.id, r.watch.label);
     show(`<h3>${escape(r.question)}</h3><p>Deadline · ${escape(date(r.deadline))}</p>
-      <h4>Original criteria</h4><p>${escape(r.criteria)}</p>${guidance(r)}
-      ${items.length ? timeline(r) : '<p>No dated reports matched yet. Select a storyline or incident to track.</p>'}
+      <div class="fc-watch">${outlook(r,true)}</div>
+      <h4>Original criteria</h4><p>${escape(r.criteria)}</p>
+      ${items.length ? `<details><summary>All related reports · ${items.length}</summary>${timeline(r)}</details>` : '<p>No dated reports matched yet.</p>'}
       <form id="fc-watch" data-id="${escape(id)}"><label>Track a specific story or incident
       <select name="story"><option value="">Automatic matching</option>
       ${[...choices].map(([key,label]) => `<option value="${escape(key)}" ${key === r.watch?.id ? 'selected' : ''}>${escape(label)}</option>`).join('')}</select></label>
-      <button class="icon-pill">Save tracking</button></form>
-      <div class="fc-row">${button('log','Back')}${button('seen-'+escape(id),'Mark reviewed')}${button('resolve-'+escape(id),'Resolve')}</div>`);
+      ${fields(r)}<button class="icon-pill">Save tracking</button></form>
+      <details><summary>Scoring and final outcome</summary>${guidance(r)}${button('decision-'+escape(id),'Record outcome with evidence')}</details>
+      <div class="fc-row">${button('log','Back')}${button('seen-'+escape(id),'Mark reviewed')}</div>`);
     body.dataset.reviewAt = now();
   }
 
@@ -134,22 +188,23 @@
       <div class="fc-row"><b>${Math.round(r.probability * 100)}% YES</b>
       <span class="fc-state ${state === 'due' ? 'audit-diff' : ''}">${escape(state)}${score == null ? '' : ' · Brier ' + score.toFixed(3)}</span></div>
       <h3>${escape(r.question)}</h3><div class="fc-row"><span>Deadline · ${escape(date(r.deadline))}</span>
-      ${r.resolution ? '' : button('resolve-' + escape(r.id), 'Resolve')}</div>
+      </div>
       ${r.revisions?.length ? `<p>Latest estimate · ${Math.round(r.revisions.at(-1).probability*100)}% Yes</p>` : ''}
-      ${r.resolution ? '' : `<div class="fc-watch"><strong>${pending(r) ? 'New evidence to review' : state === 'due' ? 'Decision due' : 'Watching for reports'}</strong>
+      ${r.resolution ? '' : `<div class="fc-watch">${outlook(r)}
+        ${pending(r) ? '<small>New reports since last review</small>' : ''}
         <p>${escape(r.watch?.label || r.snapshot?.storyline?.label || 'Automatic matching')} · ${reports(r).length} related reports</p>
-        ${reports(r).length ? `<p>${escape(reports(r)[0].title)}</p>` : ''}
-        <div class="fc-row">${button('review-'+escape(r.id),'Review evidence')}${state === 'open' ? button('revise-'+escape(r.id),'Revise estimate') : ''}</div></div>`}
+        ${reports(r).length && !r.indicators?.length ? `<p>${escape(reports(r)[0].title)}</p>` : ''}
+        <div class="fc-row">${button('review-'+escape(r.id),'Evidence & tracking')}${state === 'open' ? button('revise-'+escape(r.id),'Revise estimate') : ''}</div></div>`}
       <details><summary>Criteria and evidence</summary>${describe(r)}</details></article>`;
   }
-  function log() {
-    window.observeForecasts(feed);
+  function log(scan = true) {
+    if (scan) window.observeForecasts(feed);
     const all = rows().filter(linked), at = now(), stats = Forecast.summary(all, at);
     const order = { due: 0, open: 1, yes: 2, no: 2, void: 2 };
     all.sort((a,b) => order[Forecast.status(a,at)] - order[Forecast.status(b,at)] || a.deadline.localeCompare(b.deadline));
     show(`${storyFilter ? `<div class="fc-row"><b>${escape(storyFilter.label)}</b>${button('all','All forecasts')}</div>` : ''}<div class="fc-stats">${[['Open',stats.open],['Due',stats.due],['Scored',stats.n],['Mean Brier',stats.brier?.toFixed(3) ?? '—']]
       .map(([k,v]) => `<div>${k}<strong>${v}</strong></div>`).join('')}</div>
-      <p>GAM checks reports while this page is open. You decide the outcome. Only the original probability is scored.</p>
+      <p>Watching dossiers and Live Wire while this page is open. Signals reflect headline matches. Only the original probability is scored.</p>
       ${stats.n ? `<details><summary>Calibration · ${stats.n} scored</summary>${Forecast.calibration(all).map(b =>
         `<p>${b.pct}% forecasts · ${b.yes} of ${b.total} occurred (${Math.round(100*b.yes/b.total)}%)</p>`).join('')}</details>` : ''}
       <p>Lower Brier is better. Only resolved Yes and No count. Voided · ${stats.void}</p>
@@ -164,6 +219,7 @@
       <div class="fc-fields"><label>Probability of Yes (%)<input name="probability" type="number" required min="0" max="100" step="1" placeholder="0–100"></label>
       <label>Deadline · ${escape(Intl.DateTimeFormat().resolvedOptions().timeZone)}<input name="deadline" type="datetime-local" required></label></div>
       <label>Resolution criteria<textarea name="criteria" required maxlength="1200" rows="4" placeholder="Specify what counts, which sources qualify and how to handle ambiguity."></textarea></label>
+      ${fields()}
       <p>Saving locks the question, probability, deadline and criteria. Your probability is independent of GAM severity.</p>
       <div class="fc-row">${button('log','Back to log')}<button class="icon-pill fc-primary">Lock forecast</button></div>
     </form>`);
@@ -201,7 +257,7 @@
       save({ ...read(action.slice(5)), reviewed: body.dataset.reviewAt });
       log();
     }
-    if (action?.startsWith('resolve-')) resolution(action.slice(8));
+    if (action?.startsWith('decision-')) resolution(action.slice(9));
     if (action === 'export') {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([JSON.stringify(rows().filter(linked).map(r => ({ ...r, reports: reports(r) })), null, 2)], { type: 'application/json' }));
@@ -220,7 +276,7 @@
       } else if (form.id === 'fc-watch') {
         const r = read(form.dataset.id);
         if (r.resolution) throw Error('Forecast already resolved.');
-        save({ ...r, watch: data.story ? { id: data.story, label: form.elements.story.selectedOptions[0].textContent } : null });
+        save({ ...r, reviewed: null, indicators: Forecast.indicators(data), watch: data.story ? { id: data.story, label: form.elements.story.selectedOptions[0].textContent } : null });
       } else if (form.id === 'fc-revise') {
         save(Forecast.revise(read(form.dataset.id), Number(data.probability)/100, data.reason, now()));
       } else save(Forecast.resolve(read(form.dataset.id), data.outcome, data.evidence, now()));

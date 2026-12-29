@@ -18,7 +18,7 @@ const Forecast = (() => {
     const probability = input.probability;
     if (!Number.isFinite(probability) || probability < 0 || probability > 1) throw Error('Probability must be between 0 and 100%.');
     return { id: text(id, 100), created, deadline, probability, question: text(input.question, 300),
-      criteria: text(input.criteria), snapshot: input.snapshot || null, resolution: null };
+      criteria: text(input.criteria), snapshot: input.snapshot || null, indicators: indicators(input), resolution: null };
   }
 
   function resolve(record, outcome, evidence, now) {
@@ -72,10 +72,59 @@ const Forecast = (() => {
       .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ';
   }
 
+  // Each line is one observable milestone. All phrases joined by + must
+  // occur in the same headline. Never execute user-supplied regular expressions.
+  function indicators(input) {
+    const rules = [];
+    for (const kind of ['toward','away','outcome']) {
+      for (const line of (input[kind] || '').split('\n')) {
+        if (!line.trim()) continue;
+        const terms = line.split('+').map(t => words(t.trim()).trim());
+        if (terms.some(t => t.length < 2) || line.length > 160 || rules.length >= 18)
+          throw Error('Use up to 18 lines of 160 characters. Each phrase needs at least two characters.');
+        rules.push({ kind, terms, label: line.trim() });
+      }
+    }
+    return rules;
+  }
+
+  function signals(r, title) {
+    const headline = words(title);
+    return (r.indicators || []).filter(rule =>
+      rule.terms.every(t => headline.includes(' ' + t + ' ')));
+  }
+
+  function assessment(r, items, at) {
+    const milestones = new Map();
+    const uncertain = /[?]|\b(?:no|not|never|den(?:y|ies|ied)|false|disputed|unconfirmed|rumou?rs?|may|might|could|would|will|if|plans?|predicts?|expects?|aims?|claims?|reportedly|alleged|ago|anniversary|without)\b|n['’]t\b/i;
+    // One milestone per rule. Reprints cannot accumulate weight.
+    for (const report of [...items].sort((a,b) => Date.parse(a.seenAt)-Date.parse(b.seenAt))) {
+      for (const rule of signals(r,report.title)) {
+        const kind = uncertain.test(report.title) ? 'uncertain' : rule.kind;
+        const key = kind + '/' + rule.label;
+        if (!milestones.has(key)) milestones.set(key, { kind, label:rule.label, report });
+      }
+    }
+    const steps = [...milestones.values()];
+    const has = kind => steps.some(s => s.kind === kind);
+    const positive = has('toward') || has('outcome');
+    let label = 'Monitoring';
+    if (positive && has('away')) label = 'Mixed signals';
+    else if (has('outcome')) label = 'Possible outcome reported';
+    else if (positive) label = 'Early signal toward Yes';
+    else if (has('away')) label = 'Counterevidence reported';
+    else if (has('uncertain')) label = 'Uncertain report';
+    else if (items.length) label = 'Related developments';
+    const due = status(r,at) === 'due';
+    if (due && !has('outcome')) label = 'Deadline passed · outcome unclear';
+    if (r.resolution) label = {yes:'Occurred',no:'Did not occur',void:'Inconclusive'}[r.resolution.outcome];
+    return { label, steps, due };
+  }
+
   function match(r, act) {
     const story = act.storyline;
     if (r.watch) return r.watch.id === (story?.id || act.id);
-    if (r.snapshot?.id === act.id || (story?.id && story.id === r.snapshot?.storyline?.id)) return true;
+    if ((act.id && r.snapshot?.id === act.id) || (story?.id && story.id === r.snapshot?.storyline?.id)) return true;
     const sides = story?.label?.split(' · ') || [];
     const q = words(r.question);
     return sides.length === 2 && sides.every(name => name.trim() && q.includes(words(name)));
@@ -88,8 +137,9 @@ const Forecast = (() => {
       ...previous.map(s => s.id)]);
     const additions = [];
     for (const a of activities) {
-      if (!match(r, a)) continue;
+      const related = match(r, a);
       for (const s of a.topArticles || []) {
+        if (!related && !signals(r,s.title).length) continue;
         const date = Date.parse(s.publishedAt);
         if (!s.id || !s.title || seen.has(s.id) || !(date > Date.parse(r.created) &&
             date <= Math.min(Date.parse(now), Date.parse(r.deadline)))) continue;
@@ -125,6 +175,6 @@ const Forecast = (() => {
     return [...groups.values()].sort((a,b) => a.pct - b.pct);
   }
 
-  return { match, collect, revise, calibration, create, resolve, score, status, summary, snapshot };
+  return { indicators, signals, assessment, match, collect, revise, calibration, create, resolve, score, status, summary, snapshot };
 })();
 if (typeof module !== 'undefined') module.exports = Forecast;

@@ -1094,3 +1094,8 @@ a { color: inherit; text-decoration: none; }
 .fc-timeline > li { padding: 8px 0; border-bottom: 1px solid var(--border); }
 .fc-timeline ul { padding: 3px 0; list-style: none; }
 #forecastDialog .fc-row { flex-wrap: wrap; }
+
+.fc-signals { margin: 12px 0; padding: 10px; border: 1px solid var(--border); border-radius: 6px; }
+#forecastDialog details > summary { color: var(--snap); cursor: pointer; }
+#forecastDialog .fc-watch small { color: var(--elev); }
+#forecastDialog .fc-watch, #forecastDialog .fc-signals { overflow-wrap: anywhere; }

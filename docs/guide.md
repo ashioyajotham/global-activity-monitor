@@ -87,10 +87,27 @@ Switch to Countries to browse distinct events in one place together. A strike an
 
 ### Reviewing an active forecast
 
-While the page is open, GAM checks incoming dossiers and the current feed when you open the log. The Forecasts badge counts questions with unseen reports or a deadline awaiting review. Reopen the log for the latest evidence. A report can be related even if it disputes the predicted event.
+While the page is open, GAM checks incoming dossiers and the current feed when you open the log. The Forecasts badge counts questions with new signals or a deadline awaiting review. Without watch terms it counts questions with unseen reports instead. Reopen the log for the latest evidence. A report can be related even if it disputes the predicted event.
 
-- Dossier forecasts follow their incident and storyline. Standalone questions can match both names in a two-party storyline, including US for United States. Use **Review evidence** to pin a particular story or incident if matching misses or misreads your question. Switching tracking keeps earlier evidence.
+- Dossier forecasts follow their incident and storyline. Standalone questions can match both names in a two-party storyline, including US for United States. Use **Evidence & tracking** to pin a particular story or incident if matching misses or misreads your question. Switching tracking keeps earlier evidence.
 - Only dated source articles published after creation through the deadline qualify. The newest 60 distinct report IDs are retained locally per forecast. A changed headline at the same ID does not count twice. The browser cannot collect expired reports it never received. **Mark reviewed** acknowledges updates without closing the forecast.
 - Compare publication dates with **Replay by observation time** to see when this browser first saw each retained report. Verify the actual event date separately. If the question asks about invasion, decide in advance whether an air raid counts.
 - **Revise estimate** appends a timestamped probability and reason until the deadline. Only the locked original counts for Brier and calibration. Calibration groups binary outcomes by original percentage and shows the sample size. One result cannot establish calibration.
 - Forecasts, revisions and captured source references stay in this browser and are included in JSON exports. Tracking requires no API key and never sends your question to Gemini. Evidence review remains manual.
+
+
+### Signals to follow
+
+Open **Forecasts → Evidence & tracking** or add signals when creating a question. Each line describes a headline to watch. Use + to require every phrase in the same headline, in either order. Add another line for a different wording. These are literal whole phrases, so include singular and plural forms separately. Signals also scan Live Wire headlines outside the selected dossier.
+
+For “AGI by 2030”, first define the evaluation and the independent reviewer that would qualify. A sample watch might include:
+
+| Field | Example line | Interpretation |
+| --- | --- | --- |
+| Early signs | `AI + benchmark record` | A capability result worth investigating |
+| Counterevidence | `AI + failed replication` | A finding to check against the earlier result |
+| Possible outcome | `AGI + independently verified` | Read the source and verify that it meets the locked criteria |
+
+The assessment shows the first retained report per signal and flags changes since review. Both directions yield mixed signals. A question, denial or speculation can trigger a wording warning. This heuristic can miss nuance. It cannot infer statistical drift, assign new odds or establish an outcome. GAM's public feeds may miss specialist reporting. Adding signals rechecks retained reports and currently available feeds only.
+
+A deadline without qualifying evidence leaves the outcome unclear. Use **Evidence & tracking → Scoring and final outcome** for an optional documented decision. Changing watch terms never changes the scoring criteria.

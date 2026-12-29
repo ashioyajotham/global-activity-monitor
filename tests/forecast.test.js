@@ -92,3 +92,36 @@ test('probability history preserves the initial Brier score and original calibra
     assert.deepEqual(F.calibration([yes,cuba,F.resolve(cuba,'no','deadline',deadline),
         F.resolve(cuba,'void','ambiguous',deadline)]),[{pct:80,total:2,yes:1}]);
 });
+
+test('a standalone long-horizon watch tracks distinct early signs, setbacks and contested outcomes', () => {
+    const r = F.create({ ...input, question:'AGI by 2030?', deadline:'2030-12-31T23:59:00Z',
+        toward:'AI + benchmark record', away:'AI + failed replication',
+        outcome:'AGI + independently verified' },start,'agi');
+    const source = (id,title) => ({id,title,publishedAt:at});
+    const search = (...titles) => F.collect(r,[{topArticles:titles.map((t,i)=>source(String(i),t))}],at);
+    const good = 'New benchmark record for AI';
+    const bad = 'AI trial reports failed replication';
+    const observed = 'AGI independently verified by testing lab';
+    const denied = 'Lab denies AGI independently verified';
+    const assess = (...titles) => F.assessment(r,search(...titles),at);
+    assert.equal(assess('AI advances','benchmark record','Rail benchmark record').label,'Monitoring');
+    assert.equal(assess(good,good).steps.length,1);
+    assert.equal(assess(good).label,'Early signal toward Yes');
+    assert.equal(assess(bad).label,'Counterevidence reported');
+    assert.equal(assess(good,bad).label,'Mixed signals');
+    assert.equal(assess(observed).label,'Possible outcome reported');
+    for (const title of [denied,observed+'?', 'Could AGI be independently verified?'])
+        assert.equal(assess(title).label,'Uncertain report');
+    assert.equal(F.assessment(r, [],r.deadline).label,'Deadline passed · outcome unclear');
+    assert.equal(F.score(r),null);
+    assert.equal(r.probability,.7);
+    assert.throws(()=>F.indicators({outcome:'AGI + '}));
+});
+
+test('a strike does not match the invasion milestone and never auto-scores', () => {
+    const r = {...cuba, indicators:F.indicators({toward:'Cuba + strike',outcome:'Cuba + ground invasion'})};
+    const hits = F.collect(r,[{...act,topArticles:[{id:'a',title:'US strike on Cuba',publishedAt:at}]}],at);
+    assert.equal(F.assessment(r,hits,at).label,'Early signal toward Yes');
+    assert.equal(F.status(r,at),'open');
+    assert.equal(F.score(r),null);
+});
