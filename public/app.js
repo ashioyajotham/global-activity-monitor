@@ -132,6 +132,7 @@
     escalations: [],
     envelope: null,
     evidenceTab: 'ALL', // Default ALL per user preference
+    incidentScope: 'all', // 'all' | 'standalone' | 'site' (used in Incidents view)
     statusFilter: null,
     category: 'ALL',
     search: '',
@@ -163,6 +164,7 @@
     alertList: document.getElementById('alertList'),
     notifToggleBtn: document.getElementById('notifToggleBtn'),
     utcClock: document.getElementById('utcClock'),
+    incidentScopeBar: document.getElementById('incidentScopeBar'),
     evidenceTabs: document.getElementById('evidenceTabs'),
     searchInput: document.getElementById('searchInput'),
     categorySelect: document.getElementById('categorySelect'),
@@ -328,7 +330,7 @@
       }
       if (state.search) {
         const q = state.search.toLowerCase();
-        const hay = `${act.theater?.name || ""} ${act.storyline?.label || ""} ${act.region || ''} ${act.name || ''} ${act.type || ''} ${act.brief || act.description || ''} ${(act.parties || []).join(' ')}`.toLowerCase();
+        const hay = `${act.theater?.name || ""} ${act.storyline?.label || ""} ${act.eventTitle || ''} ${act.region || ''} ${act.name || ''} ${act.type || ''} ${act.brief || act.description || ''} ${(act.parties || []).join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -343,6 +345,9 @@
       state.statusFilter = null;
       renderLeftControls();
       renderTopBar();
+    }
+    if (viewMode.value === 'incident' && state.incidentScope !== 'all' && !filterByIncidentScope([act]).length) {
+      state.incidentScope = 'all';
     }
     state.selectedId = act.id;
     state.rightTab = 'dossier';
@@ -573,10 +578,74 @@
     return '';
   }
 
+  function isSiteSpecific(act) {
+    if (!act || !Number.isFinite(act.lat) || !Number.isFinite(act.lng)) return false;
+    const prec = act.locationPrecision || 'unknown';
+    if (prec === 'unknown') return false;
+    if (['geonames-city', 'subnational-theater', 'maritime-theater', 'place-candidate', 'verified-sensor'].includes(prec)) {
+      return true;
+    }
+    const reg = String(act.region || '').trim().toLowerCase();
+    const country = String(act.theater?.name || '').trim().toLowerCase();
+    return Boolean(reg && country && reg !== country && !reg.includes('unverified') && !reg.includes('mentioned'));
+  }
+
+  function incidentTitle(act) {
+    if (!act) return 'Unknown';
+    if (act.eventTitle) return act.eventTitle;
+    let t = String(act.headline || act.brief || act.region || act.name || 'Unknown')
+      .replace(/^[^:]{0,80}\blive(?: updates?)?\s*:\s*(?=.{15})/i, '')
+      .replace(/\s*[\(\[](?:videos?|watch|photos?)[\)\]]\s*$/gi, '')
+      .trim();
+    return t.length > 80 ? t.slice(0, 79).replace(/\s+\S*$/, '').trim() + '…' : t;
+  }
+
+  function formatGeoBadge(act) {
+    if (!act) return { text: 'Location unverified', isSite: false };
+    const isSite = isSiteSpecific(act);
+    const region = (act.region || '').trim();
+    const country = (act.theater?.name || '').trim();
+    const isSensor = act.confidence === 'authoritative';
+    const isMaritime = act.locationPrecision === 'maritime-theater';
+    if (isSite && region) {
+      const code = (act.theater?.code || '').trim();
+      const needsCountry = country && !isMaritime && region.toLowerCase() !== country.toLowerCase() && !region.toLowerCase().includes(country.toLowerCase());
+      const full = needsCountry ? `${region}, ${country}` : region;
+      const place = (needsCountry && full.length > 22 && code) ? `${region}, ${code}` : full;
+      return { text: `${isSensor ? '◆ ' : '◎ '}${place}`, isSite: true };
+    }
+    return { text: region || country || 'Location unverified', isSite: false };
+  }
+
+  function trimRedundantBrief(title, brief) {
+    const cleanT = String(title || '').replace(/…$/, '').trim();
+    let cleanB = String(brief || '').trim();
+    if (!cleanB || !cleanT) return cleanB;
+    const lowT = cleanT.toLowerCase(), lowB = cleanB.toLowerCase();
+    if (lowB === lowT || (lowB.startsWith(lowT) && cleanB.length <= cleanT.length + 18)) return '';
+    // If brief begins with the headline followed by a distinct second sentence, keep only the extra sentence
+    const firstEnd = cleanB.search(/[.!?]\s+[A-Z]/);
+    if (firstEnd > 15) {
+      const leadSent = cleanB.slice(0, firstEnd + 1);
+      const rest = cleanB.slice(firstEnd + 1).trim();
+      if (tokenCosine(topicTokens(cleanT), topicTokens(leadSent)) >= 0.55) return rest;
+    }
+    if (tokenCosine(topicTokens(cleanT), topicTokens(cleanB)) >= 0.72 && cleanB.length <= cleanT.length + 32) return '';
+    return cleanB;
+  }
+
+  function filterByIncidentScope(list) {
+    const scope = state.incidentScope || 'all';
+    if (scope === 'standalone') return list.filter(a => !a.storyline);
+    if (scope === 'site') return list.filter(isSiteSpecific);
+    return list;
+  }
+
   function groupCards(list) {
     const mode = viewMode.value;
+    const source = mode === 'incident' ? filterByIncidentScope(list) : list;
     const groups = new Map();
-    for (const a of list) {
+    for (const a of source) {
       if (mode === 'story') {
         if (!a.storyline) continue;
         const key = a.storyline.id;
@@ -598,7 +667,7 @@
         ? (first.theater?.name || first.region || 'Unlocated')
         : mode === 'story'
           ? first.storyline?.label
-          : null;
+          : incidentTitle(first);
       const topics = mode === 'country' ? groupCountryTopics(members, label || '') : null;
       return { key, members, lead, label, topics, story: mode === 'story' ? first.storyline : null };
     });
@@ -615,7 +684,7 @@
     return `<button type="button" class="story-step ${role && role !== 'core' ? 'step-spillover' : ''}" data-sit="${escapeHtml(a.id)}" aria-pressed="${a.id === selected}">
       <span>${roleTag}${escapeHtml(a.region || 'Unlocated')} · ${escapeHtml(relativeTime(a.newestEvidenceAt || a.lastChecked))} · ${escapeHtml(a.evidenceState)}</span>
       <strong>${escapeHtml(a.type)} · ${escapeHtml(a.score ?? '—')}</strong>
-      ${escapeHtml(a.headline || a.brief)}
+      ${escapeHtml(incidentTitle(a))}
     </button>`;
   }
   function timeline(members, selected, { groupRoles = false } = {}) {
@@ -684,19 +753,40 @@
       <button type="button" class="link-action" id="storyForecasts">Linked forecasts</button>
     </section>`;
   }
-  viewMode.onchange = () => { renderSituationList(); renderPins(); };
+  viewMode.onchange = () => { state.incidentScope = 'all'; renderSituationList(); renderPins(); };
 
   function renderSituationList() {
     const mode = viewMode.value;
     const list = getFilteredActivities();
     const cards = groupCards(list);
-    const standalone = mode === 'story' ? list.filter(a => !a.storyline) : [];
+    const standalone = list.filter(a => !a.storyline);
     const linkedCount = list.length - standalone.length;
     const countEl = document.getElementById('storyCount');
+    if (el.incidentScopeBar) {
+      el.incidentScopeBar.classList.toggle('hidden', mode !== 'incident');
+      if (mode === 'incident') {
+        const allN = list.length;
+        const standN = standalone.length;
+        const siteN = list.filter(isSiteSpecific).length;
+        const scopes = [
+          { id: 'all', label: `All ${allN}` },
+          { id: 'standalone', label: `Standalone ${standN}` },
+          { id: 'site', label: `Sites ${siteN}` },
+        ];
+        el.incidentScopeBar.innerHTML = scopes.map(sc => {
+          const active = (state.incidentScope || 'all') === sc.id;
+          return `<button type="button" class="scope-pill ${active ? 'active' : ''}" data-scope="${sc.id}" aria-pressed="${active}">${sc.label}</button>`;
+        }).join('');
+      }
+    }
     if (mode === 'story') {
       countEl.textContent = `${cards.length} ${cards.length === 1 ? 'storyline' : 'storylines'} · ${linkedCount} linked`;
     } else if (mode === 'country') {
       countEl.textContent = `${cards.length} ${cards.length === 1 ? 'country' : 'countries'} · ${list.length} ${list.length === 1 ? 'incident' : 'incidents'}`;
+    } else if (state.incidentScope === 'standalone') {
+      countEl.textContent = `${cards.length} standalone · ${list.length} total`;
+    } else if (state.incidentScope === 'site') {
+      countEl.textContent = `${cards.length} site-specific · ${list.length} total`;
     } else {
       countEl.textContent = `${list.length} ${list.length === 1 ? 'incident' : 'incidents'}`;
     }
@@ -706,6 +796,15 @@
         <div class="empty-state">
           No situations match the active filters.<br/>
           <button type="button" id="resetFiltersBtn" class="link-action" style="margin-top:8px">Reset filters</button>
+        </div>`;
+      return;
+    }
+
+    if (mode === 'incident' && !cards.length) {
+      el.situationList.innerHTML = `
+        <div class="empty-state">
+          No ${state.incidentScope === 'site' ? 'site-specific' : 'standalone'} incidents match the active filters.<br/>
+          <button type="button" id="resetScopeBtn" class="link-action" style="margin-top:8px">Show all ${list.length} incidents</button>
         </div>`;
       return;
     }
@@ -748,7 +847,11 @@
           ? '<span class="mom-tag mom-rising">↑ RISING</span>'
           : '';
       const scoreText = act.score != null ? Number(act.score).toFixed(1) : '—';
-      const briefText = act.brief || act.description || act.headline || '';
+      const isIncidentMode = mode === 'incident';
+      const displayTitle = label || act.region || act.name || 'Unknown';
+      const rawBrief = act.brief || act.description || act.headline || '';
+      const briefText = isIncidentMode ? trimRedundantBrief(displayTitle, rawBrief) : rawBrief;
+      const geoBadge = isIncidentMode ? formatGeoBadge(act) : null;
       const coreN = story ? members.filter(m => !m.storyline?.memberRole || m.storyline.memberRole === 'core').length : 0;
       const spillN = story ? members.length - coreN : 0;
       const kindBadge = story ? storyKindBadge(story) : '';
@@ -760,7 +863,7 @@
         ? `<span class="story-breakdown-pill">${coreN} core${spillN ? ` · ${spillN} spillover` : ''}${hiddenInOtherQueues ? ` (+${hiddenInOtherQueues} unpinned)` : ''}</span>`
         : mode === 'country' && topics && topics.length > 1
           ? `<span class="story-breakdown-pill">${topics.length} topics · ${members.length} reports</span>`
-          : mode === 'incident' && act.storyline
+          : isIncidentMode && act.storyline
             ? `<span class="story-link-tag" role="button" tabindex="0" data-open-story="${escapeHtml(act.id)}" aria-label="Open storyline ${escapeHtml(act.storyline.label)}">↗ ${escapeHtml(act.storyline.label)}</span>`
             : '';
 
@@ -772,16 +875,19 @@
 
       return `
         <button type="button" role="listitem" class="sit-card ${selected ? 'selected' : ''} ${isDev ? 'developing' : ''} ${story?.kind === 'counter-offensive' || story?.kind === 'retaliation' ? 'card-counter-front' : ''}" data-sit="${escapeHtml(act.id)}" style="border-left-color:${selected || !isDev ? color : 'var(--border-strong)'}">
-          <div class="sit-top">
+          <div class="sit-top ${isIncidentMode ? 'is-event' : ''}">
             <div class="sit-title-wrap">
               <span class="sev-pill" style="color:${color}">${scoreText}</span>
-              <span class="sit-region">${escapeHtml(label || act.region || act.name || 'Unknown')}</span>
+              <span class="sit-region ${isIncidentMode ? 'is-event-title' : ''}">${escapeHtml(displayTitle)}</span>
             </div>
             <span class="sit-age">${escapeHtml(relativeTime(act.newestEvidenceAt || act.lastChecked))}</span>
           </div>
           ${(kindBadge || parentLine) ? `<div class="story-badge-row">${kindBadge}${parentLine}</div>` : ''}
-          <div class="sit-meta"><span>${escapeHtml(act.type || 'Unclassified')}</span>${metaExtra}</div>
-          <p class="sit-brief">${escapeHtml(briefText)}</p>
+          <div class="sit-meta">
+            <span class="sit-meta-left">${geoBadge ? `<span class="geo-tag ${geoBadge.isSite ? 'is-site' : ''}">${escapeHtml(geoBadge.text)}</span>` : ''}<span>${escapeHtml(act.type || 'Unclassified')}</span></span>
+            ${metaExtra}
+          </div>
+          ${briefText ? `<p class="sit-brief">${escapeHtml(briefText)}</p>` : ''}
           <div class="sit-foot">
             <span>${many ? (mode === 'story' && act.storyline?.leadId === act.id ? 'Lead · ' : 'Top visible · ') : ''}${verLabel}</span>
             ${momHtml}
@@ -812,7 +918,8 @@
 
   function renderPins() {
     if (!mapReady) return;
-    const pinned = getFilteredActivities().filter(a => Number.isFinite(a.lat) && Number.isFinite(a.lng));
+    const baseList = viewMode.value === 'incident' ? filterByIncidentScope(getFilteredActivities()) : getFilteredActivities();
+    const pinned = baseList.filter(a => Number.isFinite(a.lat) && Number.isFinite(a.lng));
     const sorted = [...pinned].sort((a, b) => (b.rankScore || 0) - (a.rankScore || 0));
     const selectedAct = state.activities.find(a => a.id === state.selectedId);
     const activeStoryId = selectedAct?.storyline?.id || null;
@@ -837,12 +944,23 @@
         const n = c.items.length;
         const radius = Math.max(52, Math.min(96, 38 + n * 14));
         const cx = c.sx.toFixed(1), cy = c.sy.toFixed(1);
+        const regionCounts = {};
+        for (const entry of c.items) {
+          const r = entry.act.region || '';
+          regionCounts[r] = (regionCounts[r] || 0) + 1;
+        }
         c.items.forEach((entry, idx) => {
           const angle = (-Math.PI / 2) + (2 * Math.PI * idx) / n;
           const fx = c.sx + Math.cos(angle) * radius;
           const fy = c.sy + Math.sin(angle) * radius;
+          const dupRegion = regionCounts[entry.act.region || ''] > 1;
+          let labelOverride = null;
+          if (dupRegion) {
+            const rawLbl = incidentTitle(entry.act);
+            labelOverride = rawLbl.length <= 22 ? rawLbl : rawLbl.slice(0, 21).replace(/\s+\S*$/, '').trim() + '…';
+          }
           html += `<line x1="${cx}" y1="${cy}" x2="${fx.toFixed(1)}" y2="${fy.toFixed(1)}" stroke="#94a3b8" stroke-opacity="0.6" stroke-width="1.2" stroke-dasharray="2 2" />`;
-          html += buildPinSvg(entry.act, fx, fy, true, angle, activeStoryId);
+          html += buildPinSvg(entry.act, fx, fy, true, angle, activeStoryId, labelOverride);
         });
         html += `<g data-spider-close="1" role="button" aria-label="Collapse cluster" style="cursor:pointer">
           <circle cx="${cx}" cy="${cy}" r="11" fill="#12171f" stroke="#64748b" stroke-width="1.3" />
@@ -872,7 +990,7 @@
     pinsG.node()._clusters = clusters;
   }
 
-  function buildPinSvg(act, x, y, showLabel, rayAngle = -Math.PI / 2, activeStoryId = null) {
+  function buildPinSvg(act, x, y, showLabel, rayAngle = -Math.PI / 2, activeStoryId = null, labelOverride = null) {
     const color = sevColor(act.score);
     const isDev = act.evidenceState !== 'confirmed';
     const isSensor = act.confidence === 'authoritative';
@@ -892,7 +1010,7 @@
       shape = `<circle cx="${fx}" cy="${fy}" r="5.8" fill="${color}" stroke="#080a0d" stroke-width="1.3" />`;
     }
 
-    const labelText = (act.region || '').slice(0, 18);
+    const labelText = labelOverride || (act.region || '').slice(0, 18);
     let labelHtml = '';
     if (showLabel && labelText) {
       // Position label pill outward along the ray angle so neighboring spider pins never overlap!
@@ -1102,6 +1220,7 @@
     const articles = act.topArticles || [];
     const driver = articles.find(a => a.id === act.scoreBasis?.id);
 
+    const dossierGeo = formatGeoBadge(act);
     el.dossierView.innerHTML = `
       <div class="dossier-pad">
         <div>
@@ -1110,7 +1229,10 @@
             <span class="precision-chip">${escapeHtml(precLabel)}</span>
           </div>
           <div class="dossier-title-row" style="margin-top:4px">
-            <h2 class="dossier-region">${escapeHtml(act.region || act.name || 'Unknown')}</h2>
+            <h2 class="dossier-region">${escapeHtml(incidentTitle(act))}</h2>
+          </div>
+          <div class="dossier-geo-row">
+            <span class="geo-tag ${dossierGeo.isSite ? 'is-site' : ''}">${escapeHtml(dossierGeo.text)}</span>
             ${hasCoords ? '<button type="button" id="centerPinBtn" class="link-action">Center pin ⌖</button>' : ''}
           </div>
           <div class="badge-row" style="margin-top:8px">
@@ -1493,9 +1615,20 @@
     renderPins();
   });
 
+  if (el.incidentScopeBar) {
+    el.incidentScopeBar.addEventListener('click', e => {
+      const btn = e.target.closest('[data-scope]');
+      if (!btn) return;
+      state.incidentScope = btn.getAttribute('data-scope');
+      renderSituationList();
+      renderPins();
+    });
+  }
+
   el.situationList.addEventListener('click', e => {
     if (e.target.id === 'resetFiltersBtn') {
       state.evidenceTab = 'ALL';
+      state.incidentScope = 'all';
       state.statusFilter = null;
       state.category = 'ALL';
       state.search = '';
@@ -1503,7 +1636,14 @@
       renderAll();
       return;
     }
+    if (e.target.id === 'resetScopeBtn') {
+      state.incidentScope = 'all';
+      renderSituationList();
+      renderPins();
+      return;
+    }
     if (e.target.closest('#viewStandaloneBtn')) {
+      state.incidentScope = 'standalone';
       viewMode.value = 'incident';
       renderSituationList();
       renderPins();
@@ -1592,8 +1732,8 @@
     if (pinEl) {
       const act = state.activities.find(a => a.id === pinEl.getAttribute('data-pin'));
       if (!act) return;
-      title = act.region || act.name;
-      sub = `${act.type} · ${act.score != null ? Number(act.score).toFixed(1) : '—'}/10 · ${act.evidenceState}`;
+      title = incidentTitle(act);
+      sub = `${formatGeoBadge(act).text} · ${act.type} · ${act.score != null ? Number(act.score).toFixed(1) : '—'}/10 · ${act.evidenceState}`;
     } else if (clusterEl) {
       const c = (pinsNode._clusters || []).find(x => x.key === clusterEl.getAttribute('data-cluster'));
       if (!c) return;

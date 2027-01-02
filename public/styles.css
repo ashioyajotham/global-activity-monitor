@@ -1072,6 +1072,77 @@ a { color: inherit; text-decoration: none; }
 .story-controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--text-2); font: 11px var(--font-mono); }
 .story-controls select { background: var(--bg-card); color: var(--text-1); border: 1px solid var(--border-strong); padding: 4px 7px; border-radius: 4px; font: inherit; flex-shrink: 0; }
 #storyCount { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; font-size: 10.5px; }
+.incident-scope-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.scope-pill {
+  flex: 1 1 auto;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-2);
+  padding: 4px 5px;
+  font: 500 10px/1.2 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.scope-pill:hover { color: var(--text-1); background: var(--bg-card); }
+.scope-pill.active {
+  background: var(--bg-elevated);
+  color: var(--text-1);
+  font-weight: 600;
+  box-shadow: inset 0 -1.5px 0 var(--snap);
+}
+.sit-top.is-event { align-items: flex-start; }
+.sit-region.is-event-title {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.32;
+  font-size: 12.5px;
+}
+.sit-meta-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.geo-tag {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  font: 500 10px/1.55 var(--font-mono);
+  max-width: 155px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.geo-tag.is-site {
+  color: var(--text-1);
+  border-color: var(--border-strong);
+  background: rgba(56, 189, 248, 0.1);
+}
+.dossier-geo-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
 .standalone-banner {
   display: flex;
   align-items: center;

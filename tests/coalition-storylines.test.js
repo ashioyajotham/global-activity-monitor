@@ -4,8 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const { runPipeline, canonicalizeIncidentKey } = require('../pipeline');
-const { attachStorylines, extractDirectedRoles } = require('../storylines');
+const { runPipeline, canonicalizeIncidentKey, buildEventTitle } = require('../pipeline');
+const { attachStorylines, extractDirectedRoles, updateTitle } = require('../storylines');
 const { validateEntry } = require('../llm-triage');
 
 const now = '2027-01-02T04:00:00Z';
@@ -381,4 +381,164 @@ test('noisy Gemini relations never over-merge non-belligerents or separate bilat
     // UAE/Qatar targeted by IR attaches as spillover under coalition/IL/IR/US, not as coalition core country
     assert.equal(rows[4].storyline.key, 'coalition/IL/IR/US');
     assert.equal(rows[4].storyline.memberRole, 'spillover');
+});
+
+test('100% keyless target scoping, desk-prefix strip, attribution guards, and disjoint theater isolation', () => {
+    // 1. News-desk prefix + reaction clause never pulls India into coalition/IL/IR/US or Armed Conflict
+    assert.equal(updateTitle('India news: US-Israel strikes on Iran raise concerns for India'), 'US-Israel strikes on Iran raise concerns for India');
+    const indiaRun = runPipeline([
+        art('US and Israel launch joint airstrikes on Iran', 60),
+        art('India news: US-Israel strikes on Iran raise concerns for India', 61),
+        art("Albanese says resumption of Middle East conflict 'deeply concerning' while calling on Iran to halt attacks", 62),
+    ], { now }).situations;
+    const indiaSit = indiaRun.find(s => s.headline.includes('raise concerns for India'));
+    const albaneseSit = indiaRun.find(s => s.headline.includes('Albanese'));
+    assert.equal(indiaSit.type, 'Geopolitical Tension');
+    assert.equal(albaneseSit.type, 'Diplomacy');
+    assert.ok(!indiaRun.some(s => s.storyline?.countries?.includes('IN')));
+    assert.equal(indiaRun.find(s => s.headline.includes('joint airstrikes')).storyline.key, 'coalition/IL/IR/US');
+
+    // 2. Leading/trailing reporting attribution ("Turkey says...") never turns speaker into co-belligerent or target
+    const rLead = extractDirectedRoles({ headline: 'Turkey says US and Israel struck Iran', type: 'Armed Conflict' });
+    assert.deepEqual(rLead.initiators, ['IL', 'US']);
+    assert.deepEqual(rLead.targets, ['IR']);
+    const rTrail = extractDirectedRoles({ headline: 'US and Israel attack Iran, Turkey says', type: 'Armed Conflict' });
+    assert.deepEqual(rTrail.initiators, ['IL', 'US']);
+    assert.deepEqual(rTrail.targets, ['IR']);
+
+    // 3. Defensive "intercepted by" and locative "killed in" never invert defender/venue into attacker
+    const rDef = extractDirectedRoles({ headline: 'Iranian missiles intercepted by Saudi Arabia', type: 'Military Operations' });
+    assert.deepEqual(rDef.initiators, ['IR']);
+    assert.deepEqual(rDef.targets, ['SA']);
+    const rLoc = extractDirectedRoles({ headline: 'Kenyan troops killed in Somalia', type: 'Armed Conflict' });
+    assert.deepEqual(rLoc.edges, []);
+
+    // 4. Two disjoint coalitions sharing one belligerent ({FR,GB}->DE and {ES,GB}->IT) never transitively merge
+    const disjoint = runPipeline([
+        art('France and UK launch joint airstrikes on Germany', 70),
+        art('Spain and UK launch joint airstrikes on Italy', 71),
+    ], { now }).situations;
+    assert.equal(disjoint.find(s => s.headline.includes('Germany')).storyline.key, 'coalition/DE/FR/GB');
+    assert.equal(disjoint.find(s => s.headline.includes('Italy')).storyline.key, 'coalition/ES/GB/IT');
+});
+
+test('100% keyless stemming merges duplicate strike/leadership/review reports while keeping distinct sites separate', () => {
+    // 1. General launch wave merges across country-approximate + capital city (in both orders)
+    const waveArticles = [
+        art('US and Israel launch airstrikes against Iran as Trump reignites conflict', 80, {
+            url: 'https://bbc.co.uk/ir1',
+            snippet: 'Explosions reported across Tehran after joint strikes began.',
+        }),
+        art('The U.S. and Israel have launched new strikes against Iran', 81, { url: 'https://reuters.com/ir2' }),
+        art('Trump announces new US military strikes against Iran', 82, { url: 'https://apnews.com/ir3' }),
+    ];
+    for (const ordered of [waveArticles, [...waveArticles].reverse()]) {
+        const res = runPipeline(ordered, { now }).situations;
+        assert.equal(res.length, 1);
+        assert.equal(res[0].evidenceState, 'confirmed');
+        assert.equal(res[0].locationKey, 'IR:Tehran');
+    }
+
+    // 2. Supreme leader targeting merges across live-blog and standard headline, stays separate from general wave & Fordow
+    const distinctTargets = runPipeline([
+        art('The U.S. and Israel have launched new strikes against Iran', 83, { url: 'https://reuters.com/wave' }),
+        art("Middle East crisis live: Iran’s supreme leader Mojtaba Khamenei reportedly targeted in US-Israel strikes", 84, { url: 'https://guardian.com/k1' }),
+        art("US-Israel strikes target Iran’s supreme leader and other officials", 85, { url: 'https://bbc.co.uk/k2' }),
+        art("US-Israel strikes targeted Iran's Fordow nuclear facility, report says", 86, {
+            url: 'https://apnews.com/fordow',
+            _triage: {
+                relevant: true, category: 'Armed Conflict', score: 8.5,
+                countryCode: 'IR', countryName: 'Iran', locationName: 'Fordow',
+                lat: 34.88, lng: 50.99, precision: 'country-approximate',
+                evidenceQuote: 'Fordow nuclear facility',
+            },
+        }),
+    ], { now }).situations;
+    assert.equal(distinctTargets.length, 3);
+    const leaderSit = distinctTargets.find(s => s.headline.toLowerCase().includes('supreme leader'));
+    assert.equal(leaderSit.evidenceState, 'confirmed');
+    assert.equal(leaderSit.articleCount, 2);
+
+    // 3. Option-weighing headlines classify as Geopolitical Tension (review) and merge cleanly
+    const reviews = runPipeline([
+        art('Trump reportedly meets with aides to discuss options for new strikes on Iran', 87, { url: 'https://bbc.co.uk/rev1' }),
+        art('Trump weighs new attacks on Iran. And, what the world can expect for the year ahead', 88, { url: 'https://npr.org/rev2' }),
+    ], { now }).situations;
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0].type, 'Geopolitical Tension');
+    assert.equal(reviews[0].event.development, 'review');
+    assert.equal(reviews[0].evidenceState, 'confirmed');
+});
+
+test('buildEventTitle produces clean event-first titles without breaking quotes or authoritative alerts', () => {
+    assert.equal(
+        buildEventTitle('US and Israel launch airstrikes against Iran as Trump reignites conflict'),
+        'US and Israel launch airstrikes against Iran'
+    );
+    assert.equal(
+        buildEventTitle('Nigeria: At least 80 killed in attacks in Plateau State (VIDEOS)'),
+        'At least 80 killed in attacks in Plateau State'
+    );
+    assert.equal(
+        buildEventTitle("Iran: 'We do not want war'"),
+        "Iran: 'We do not want war'"
+    );
+    assert.equal(
+        buildEventTitle('South Africa, Ukraine, UN: Who is on the summit invite list?'),
+        'South Africa, Ukraine, UN: Who is on the summit invite list?'
+    );
+    assert.equal(
+        buildEventTitle('Tropical Cyclone Bertrand - Nov 2026', { authoritative: true }),
+        'Tropical Cyclone Bertrand'
+    );
+});
+
+test('UI Incidents scope toggle filters All, Standalone, and Site-specific accurately with event-first titles', () => {
+    const src = fs.readFileSync(require.resolve('../public/app.js'), 'utf8');
+    const slice = src.slice(src.indexOf('const TOPIC_STOP ='), src.indexOf('viewMode.onchange ='));
+    const viewMode = { value: 'incident' };
+    const ctx = {
+        viewMode,
+        state: { activities: [], selectedId: null, incidentScope: 'all' },
+        escapeHtml: s => String(s ?? ''),
+        relativeTime: () => '5m',
+    };
+    vm.runInNewContext(slice, ctx);
+
+    const items = [
+        {
+            id: 'f1', type: 'Armed Conflict', region: 'Fordow', eventTitle: "US-Israel strikes targeted Iran's Fordow nuclear facility",
+            lat: 34.88, lng: 50.99, locationPrecision: 'country-approximate', theater: { code: 'IR', name: 'Iran' },
+            storyline: { id: 'st-ir', label: 'Israel · Iran · United States' },
+        },
+        {
+            id: 'i1', type: 'Armed Conflict', region: 'Iran', eventTitle: 'US and Israel launch new strikes against Iran',
+            lat: 35.69, lng: 51.39, locationPrecision: 'country-approximate', theater: { code: 'IR', name: 'Iran' },
+            storyline: { id: 'st-ir', label: 'Israel · Iran · United States' },
+        },
+        {
+            id: 'd1', type: 'Disaster', region: 'Los Angeles', eventTitle: 'California hit by flash floods on New Year Day',
+            lat: 34.05, lng: -118.24, locationPrecision: 'geonames-city', theater: { code: 'US', name: 'United States' },
+        },
+        {
+            id: 'u1', type: 'Civil Unrest', region: 'Location unverified', eventTitle: 'New Year protests turn violent across Europe',
+            lat: null, lng: null, locationPrecision: 'unknown', theater: null,
+        },
+    ];
+
+    assert.equal(ctx.isSiteSpecific(items[0]), true);  // Fordow (named site != Iran)
+    assert.equal(ctx.isSiteSpecific(items[1]), false); // Iran country centroid
+    assert.equal(ctx.isSiteSpecific(items[2]), true);  // Los Angeles geonames-city
+    assert.equal(ctx.isSiteSpecific(items[3]), false); // unpinned
+
+    assert.equal(ctx.groupCards(items).length, 4);
+    assert.equal(ctx.groupCards(items)[0].label, "US-Israel strikes targeted Iran's Fordow nuclear facility");
+    assert.equal(ctx.formatGeoBadge(items[0]).text, '◎ Fordow, Iran');
+    assert.equal(ctx.formatGeoBadge(items[1]).text, 'Iran');
+
+    ctx.state.incidentScope = 'standalone';
+    assert.deepEqual(Array.from(ctx.groupCards(items), c => c.lead.id), ['d1', 'u1']);
+
+    ctx.state.incidentScope = 'site';
+    assert.deepEqual(Array.from(ctx.groupCards(items), c => c.lead.id), ['f1', 'd1']);
 });

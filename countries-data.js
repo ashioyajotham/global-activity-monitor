@@ -563,6 +563,29 @@ function findNearest(lat, lng, maxKm = 800) {
     return nearest;
 }
 
+const STATE_MILITARY_ACTORS = new Set(['IDF', 'IRGC']);
+const _lexemesByCode = new Map();
+
+function _buildLexemes() {
+    for (const c of COUNTRIES) {
+        const list = [c.name, ...(c.abbrevs || []), ...(c.altNames || [])];
+        _lexemesByCode.set(c.code, [...new Set(list.filter(Boolean))]);
+    }
+    for (const [demonym, countryName] of Object.entries(DEMONYMS)) {
+        const country = _countryByName.get(countryName);
+        if (!country) continue;
+        const list = _lexemesByCode.get(country.code) || [];
+        if (!list.includes(demonym)) list.push(demonym);
+        _lexemesByCode.set(country.code, list);
+    }
+}
+
+function countryLexemes(code) {
+    if (!code) return [];
+    if (!_lexemesByCode.size) _buildLexemes();
+    return _lexemesByCode.get(String(code).toUpperCase()) || [];
+}
+
 function lookupCountry(identifier) {
     if (!identifier) return null;
     const entry = _nameIndex.get(String(identifier).toLowerCase().trim());
@@ -583,11 +606,13 @@ module.exports = {
     PLACE_COORDS,
     ISO_NUMERIC_NAMES,
     SPECIFICITY,
+    STATE_MILITARY_ACTORS,
     extractCountries,
     extractActors,
     actorMentions,
     findNearest,
     lookupCountry,
+    countryLexemes,
     getAllCountryNames,
     getIsoNumericNames,
 };

@@ -55,12 +55,12 @@ function buildPrompt(batch) {
         'Return ONLY a JSON array matching the input ids, where each element has:',
         '- "id": string (exact input id)',
         '- "relevant": boolean',
-        '- "category": one of ["Armed Conflict","Terrorism & Insurgency","Military Operations","Geopolitical Tension","Diplomacy","Policy","Civil Unrest","Humanitarian Crisis","Disaster"] or null if irrelevant. Use "Terrorism & Insurgency" for non-state militant/extremist/bandit attacks, car bombs, suicide bombings, hostage-takings, and village/mine raids; "Military Operations" for naval/air interdictions, vessel seizures, friendly fire, and force posture; "Geopolitical Tension" for espionage/sabotage accusations, deterrence warnings, sanctions, and ambassador summons; "Diplomacy" for peace talks, treaties, and cooperation summits. Use "Policy" for concrete national measures affecting security, migration, trade or energy. Reject personal profiles and background mentions of refugee status without a current emergency.',
+        '- "category": one of ["Armed Conflict","Terrorism & Insurgency","Military Operations","Geopolitical Tension","Diplomacy","Policy","Civil Unrest","Humanitarian Crisis","Disaster"] or null if irrelevant. Use "Terrorism & Insurgency" for non-state militant/extremist/bandit attacks, car bombs, suicide bombings, hostage-takings, and village/mine raids; "Military Operations" for naval/air interdictions, vessel seizures, friendly fire, and force posture; "Geopolitical Tension" for espionage/sabotage accusations, deterrence warnings, sanctions, ambassador summons, option-weighing/reviews, and concern/condemnation reactions; "Diplomacy" for peace talks, treaties, diplomatic appeals for restraint/ceasefire, and cooperation summits. Use "Policy" for concrete national measures affecting security, migration, trade or energy. Reject personal profiles and background mentions of refugee status without a current emergency.',
         '- "severity": continuous number from 1.0 to 10.0 (1 decimal place), or null if irrelevant. Anchors: 1.0-3.5 diplomatic/sanctions/localized protests; 4.0-6.5 active strikes/clashes/moderate disaster/refugee emergency; 7.0-8.5 lethal strikes with casualties/major offensive/declared emergency; 9.0-10.0 mass-casualty war/declared famine/catastrophic M7.5+ disaster',
         '- "locationName": string or null (specific city/town/province/strait where the event physically occurs, NOT where a diplomat is speaking)',
         '- "countryCode": 2-letter ISO alpha-2 code (e.g. "UA","PS","SD","IR","PK","NG") or null for international waters',
         '- "incidentKey": short normalized lowercase slug "<ISO2-or-SEA>-<theater>-<topic>" grouping reports of the same incident (sort bilateral/multilateral ISO-2 prefixes alphabetically, e.g. "ir-us-fordow-strikes", "pk-balochistan-mine-bombing", "xh-hormuz-jet-downed") or null',
-        '- "relations": optional object for interstate events: {"initiators":["ISO2"],"targets":["ISO2"],"posture":"offensive|coercive|defensive|diplomatic|spillover"} (only ISO-2 country codes grounded in the text; use "offensive" for kinetic strikes, "coercive" for embassy closures/expulsions/sanctions/retaliation, "defensive" for missile intercepts/airspace closures/evacuations, "diplomatic" for talks/warnings/advisories; null if purely domestic)',
+        '- "relations": optional object for interstate events: {"initiators":["ISO2"],"targets":["ISO2"],"posture":"offensive|coercive|defensive|diplomatic|spillover"} (only ISO-2 country codes explicitly acting/targeted in the event, never news-desk prefixes or concerned bystanders, and initiators/targets must be disjoint; use "offensive" ONLY for completed kinetic strikes, "coercive" for embassy closures/expulsions/sanctions/retaliation, "defensive" for missile intercepts/airspace closures/evacuations, "diplomatic" for talks/reviews/warnings/concerns/advisories; null if purely domestic)',
         '- "highlights": array of up to 3 concise factual chips (e.g. ["9 killed", "Car bomb", "Reko Diq mine"])',
         '- "actors": array of up to 3 key actors/countries/groups involved',
         '- "summary": concise 1-sentence factual summary (max 160 chars)',
@@ -89,7 +89,9 @@ function validateEntry(entry) {
     const locationName = typeof entry.locationName === 'string' && entry.locationName.trim()
         ? entry.locationName.trim().slice(0, 80) : null;
     const incidentKey = canonicalizeIncidentKey(entry.incidentKey);
+    const cleanedEvent = cleanEvent(entry.event);
     const ALLOWED_POSTURES = new Set(['offensive', 'coercive', 'defensive', 'diplomatic', 'spillover']);
+    const SECURITY_CATS = new Set(['Armed Conflict', 'Terrorism & Insurgency', 'Military Operations']);
     let relations = null;
     if (entry.relations && typeof entry.relations === 'object') {
         const cleanCodes = arr => Array.isArray(arr)
@@ -97,8 +99,11 @@ function validateEntry(entry) {
             : [];
         const initiators = cleanCodes(entry.relations.initiators);
         const targets = cleanCodes(entry.relations.targets);
-        const posture = ALLOWED_POSTURES.has(entry.relations.posture) ? entry.relations.posture : null;
-        if (posture && (initiators.length || targets.length)) {
+        let posture = ALLOWED_POSTURES.has(entry.relations.posture) ? entry.relations.posture : null;
+        if (posture === 'offensive' && (!SECURITY_CATS.has(category) || ['review', 'warning'].includes(cleanedEvent?.development))) {
+            posture = 'diplomatic';
+        }
+        if (posture && (initiators.length || targets.length) && !initiators.some(c => targets.includes(c))) {
             relations = { initiators, targets, posture };
         }
     }
@@ -140,7 +145,7 @@ function validateEntry(entry) {
         actors,
         summary,
         evidenceQuote,
-        event: cleanEvent(entry.event),
+        event: cleanedEvent,
         reason,
     };
 }

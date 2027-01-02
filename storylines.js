@@ -4,28 +4,40 @@
 // Works 100% keyless via grammatical clause-scoped role parsing + directed-graph topology;
 // optional Gemini `s.relations` enrichment merges seamlessly when available.
 const { createHash } = require('node:crypto');
-const { lookupCountry, extractCountries, extractActors } = require('./countries-data');
+const { lookupCountry, extractCountries, extractActors, STATE_MILITARY_ACTORS } = require('./countries-data');
 
 const security = new Set(['Military Operations', 'Armed Conflict', 'Terrorism & Insurgency']);
 const statecraft = new Set(['Geopolitical Tension', 'Diplomacy', 'Policy']);
-const STATE_ARMED_BRANCHES = new Set(['IDF', 'IRGC']);
-const related = /\b(?:military|naval|warships?|invasion|missiles?|(?<!general\s|labor\s|labour\s|hunger\s|union\s)strikes?|air ?strikes?|troops?|sanctions?|counter[- ]?sanctions?|embargo|deterrence|ceasefire|peace talks|blockade|armed conflict|hostilities|border clashes|defen[cs]e pact|embass(?:y|ies)|consulates?|diplomats?|ambassadors?|envoys?|expels?|expelled|expulsion|persona non grata|diplomatic (?:ties|relations|row|rift|crisis|spat)|retaliat\w*|threatens?|threatened|asset freeze|airspace (?:ban|closed|closure)|travel (?:warning|advisory)|advises? against.*travel|security warnings?|chemical weapon|nuclear (?:weapon|facility|site)|arming|conflict)\b/i;
+const related = /\b(?:military|naval|warships?|invasion|missiles?|(?<!general\s|labor\s|labour\s|hunger\s|union\s)strikes?|air ?strikes?|troops?|sanctions?|counter[- ]?sanctions?|embargo|deterrence|ceasefire|peace talks|blockade|armed conflict|hostilities|border clashes|defen[cs]e pact|embass(?:y|ies)|consulates?|diplomats?|ambassadors?|envoys?|expels?|expelled|expulsion|persona non grata|diplomatic (?:ties|relations|row|rift|crisis|spat)|retaliat\w*|threatens?|threatened|asset freeze|airspace (?:ban|closed|closure)|travel (?:warning|advisory)|advises?\s+against[^.,;]{0,40}travel|security warnings?|chemical weapon|nuclear (?:weapon|facility|site)|arming|conflict)\b/i;
 const unrelated = /\b(?:drug[s]?|cocaine|smuggling|trafficking|piracy|rescue drill|joint exercises?|training exercises?|fishing rights|trade (?:deal|agreement)|(?<!retaliatory\s+)tariffs?)\b/i;
 const hour = 3600000;
 
 const COORD_SEP_RE = /^(?:\s*[-/]\s*|\s*,\s*|\s+(?:and|or)\s+|,\s+(?:and|or)\s+)$/i;
-const DEFENSIVE_RE = /\b(?:intercepts?|intercepted|shoots?\s+down|shot\s+down|air\s+defen[cs]es?|suspends?\s+(?:flights?|check-in|operations)|closes?\s+(?:its\s+)?airspace|evacuat\w*|shelters?|security\s+warnings?|advises?\s+against|travel\s+(?:warning|advisory)|explosions?\s+(?:heard|rock)|sirens?|recalls?\s+(?:its\s+)?(?:un\s+)?(?:ambassador|envoy)|urged?\s+alternative|calls?\s+for\s+(?:restraint|de-escalation|ceasefire)|close\s+to\s+becoming\s+party)\b/i;
-const STRIKE_MOD_HEAD_RE = /^\s+(?:(?:joint|military|air|naval|ground|combined|retaliatory)\s+)?(?:strikes?|air\s?strikes?|attacks?|bombings?|raids?|campaign|offensive|forces?|troops?|missiles?|drones?)\b/i;
-const ACTIVE_KINETIC_VERB_RE = /\b(?:attack(?:s|ed)?|strikes?|struck|bomb(?:s|ed)?|pound(?:s|ed)?|shell(?:s|ed)?|invad(?:es?|ed)|raid(?:s|ed)?|target(?:s|ed|ing)?|hits?|hit|assassinat(?:es?|ed)|attempted\s+to\s+assassinate|kill(?:s|ed)?|drop(?:s|ped)?\s+(?:a\s+|the\s+|['‘’"]?[^.,;]{0,30}\s+)?bombs?\s+on|launch(?:es|ed)?\s+(?:a\s+|new\s+|retaliatory\s+|joint\s+|military\s+|first\s+wave\s+of\s+)?(?:air\s?strikes?|strikes?|attacks?|missiles?|drones?|rockets?|campaign|offensive|bombardment)|fir(?:es?|ed)\s+(?:missiles?|rockets?|drones?|shells?)\s+(?:at|on|into|toward))\b/i;
+const PREP_BEFORE_RE = /\b(?:in|at|near|from|amid|after|following|over|about|during|despite|for|against|to|on|by)\s+(?:the\s+)?$/i;
+const DEFENSIVE_RE = /\b(?:intercepts?|intercepted|shoots?\s+down|shot\s+down|air\s+defen[cs]es?|suspends?\s+(?:flights?|airport\s+operations|check-in|operations)|closes?\s+(?:its\s+)?airspace|evacuat\w*|shelters?|security\s+warnings?|advises?\s+against|travel\s+(?:warning|advisory)|explosions?\s+(?:heard|rock)|sirens?|recalls?\s+(?:its\s+)?(?:un\s+)?(?:ambassador|envoy)|urg(?:es?|ed|ing)\s+(?:restraint|de-escalation|ceasefire|an?\s+alternative|[^,.;]{1,35}\s+to\s+(?:halt|stop|end|cease))|call(?:s|ed|ing)?\s+(?:for\s+(?:restraint|de-escalation|ceasefire|calm|peace)|on\s+[^,.;]{1,35}\s+to\s+(?:halt|stop|end|cease))|rais(?:es?|ed|ing)\s+(?:[a-z]+\s+){0,2}(?:concerns?|fears?|alarm)|(?:deeply|gravely)\s+concern(?:ed|ing)|becoming\s+party\s+to)\b/i;
+const STRIKE_MOD_HEAD_RE = /^\s+(?:(?:joint|military|air|naval|ground|combined|retaliatory)\s+)?(?:strikes?|air\s?strikes?|attacks?|bombings?|raids?|campaign|offensive|shelling|bombardment|invasion)\b/i;
+const TARGET_BOUNDARY_RE = /\b(?:amid|despite|following|ahead\s+of|prior\s+to|before|while|whereas|although|though|who\s+(?:sought|was|were|fled|lives?|lived)|for\s+(?:medical\s+)?treatment\s+in|(?:during|after)\s+(?:talks?|summit|meeting|negotiations?|warning|calls?)|rais(?:es?|ed|ing)|spark(?:s|ed|ing)?|prompt(?:s|ed|ing)?|trigger(?:s|ed|ing)?|draw(?:s|n|ing)?|fuel(?:s|ed|ing)?|stok(?:es?|ed|ing)|alarm(?:s|ed|ing)?|rattl(?:es?|ed|ing)|worr(?:y|ies|ied|ying)|concern(?:s|ed|ing)?|fear(?:s|ed|ing)?|weigh(?:s|ed|ing)?\s+on|impact(?:s|ed|ing)?|affect(?:s|ed|ing)?|condemn(?:s|ed|ing)?|denounc(?:es?|ed|ing)|urg(?:es?|ed|ing)|call(?:s|ed|ing)?\s+(?:on|for))\b|[;—–]|\.\s+/i;
+const ACTIVE_KINETIC_VERB_RE = /\b(?:attack(?:s|ed)?|strikes?|struck|bomb(?:s|ed)?|pound(?:s|ed)?|shell(?:s|ed)?|invad(?:es?|ed)|raid(?:s|ed)?|target(?:s|ed|ing)?|hits?|hit|assassinat(?:es?|ed)|attempted\s+to\s+assassinate|kill(?:s|ed)?|drop(?:s|ped)?\s+(?:a\s+|the\s+|['‘’"]?[^.,;]{0,30}\s+)?bombs?\s+on|launch(?:es|ed)?\s+(?:a\s+|new\s+|retaliatory\s+|joint\s+|military\s+|(?:[a-z]+\s+){0,2}wave\s+of\s+)?(?:air\s?strikes?|strikes?|attacks?|missiles?|drones?|rockets?|campaign|offensive|bombardment)|fir(?:es?|ed)\s+(?:missiles?|rockets?|drones?|shells?)\s+(?:at|on|into|toward))\b/i;
 const ACTIVE_COERCIVE_VERB_RE = /\b(?:impos(?:es?|ed)\s+(?:new\s+|sweeping\s+|joint\s+|coordinated\s+|retaliatory\s+)?(?:sanctions?|embargo|blockade|asset\s+freeze|tariffs?|visa\s+ban|travel\s+ban)|slap(?:s|ped)?\s+(?:new\s+|retaliatory\s+)?(?:sanctions?|tariffs?)|expel(?:s|led)?\s+(?:[A-Za-z.'-]+\s+){0,2}(?:diplomats?|ambassadors?|envoys?|officials?)|block(?:s|ed)?\s+(?:[A-Za-z.'-]+\s+){0,3}(?:embass(?:y|ies)|consulates?|diplomatic\s+mission|border|ships?|vessels?)|clos(?:es?|ed)\s+(?:[A-Za-z.'-]+\s+){0,3}(?:embass(?:y|ies)|consulates?|diplomatic\s+mission)|shuts?\s+(?:down\s+)?(?:[A-Za-z.'-]+\s+){0,3}(?:embass(?:y|ies)|consulates?)|raid(?:s|ed)?\s+(?:[A-Za-z.'-]+\s+){0,3}(?:embass(?:y|ies)|consulates?)|storm(?:s|ed)?\s+(?:[A-Za-z.'-]+\s+){0,3}(?:embass(?:y|ies)|consulates?)|seiz(?:es?|ed)\s+(?:[A-Za-z.'-]+\s+){0,3}(?:embass(?:y|ies)|consulates?|assets?|vessels?|tankers?)|sever(?:s|ed)?\s+(?:diplomatic\s+)?(?:ties|relations)|cuts?\s+diplomatic\s+(?:ties|relations)|freez(?:es?)?\s+(?:[A-Za-z.'-]+\s+){0,2}(?:assets?|diplomatic\s+ties)|sanctions?\s+(?:on|against)|retaliat(?:es?|ed)\s+(?:against|with\s+(?:sanctions?|tariffs?|embargo|expulsions?|measures?)))\b/i;
 const CLAUSE_VERB_CUE = new RegExp(
     ACTIVE_KINETIC_VERB_RE.source + '|' + ACTIVE_COERCIVE_VERB_RE.source + '|' + DEFENSIVE_RE.source + '|\\b(?:responds?|retaliat\\w*|vows?)\\b',
     'i'
 );
 
-// A live-blog heading can describe a wider conflict than the update below it.
+// Strip leading live-blog banners and geographic news-desk rubrics ("India news: ...")
+// strictly as a leading prefix so `original.length - input.length` stays an exact suffix offset
+// for callers such as scripts/claim-shadow.js.
 function updateTitle(title) {
-    return String(title || '').replace(/^[^:]{0,80}\blive(?: updates?)?\s*:\s*(?=.{15})/i, '').trim();
+    let out = String(title || '').replace(/^[^:]{0,80}\blive(?: updates?)?\s*:\s*(?=.{15})/i, '').trim();
+    const desk = out.match(/^([^:]{0,60}\b(?:news|updates?|latest|briefing|roundup|digest|watch|blog)\s*:\s*)(?=.{15})/i);
+    if (desk) {
+        const prefix = desk[1];
+        const rest = out.slice(prefix.length).trim();
+        if (extractCountries(rest).some(c => !c.isMaritime) || !extractCountries(prefix).length) {
+            out = rest;
+        }
+    }
+    return out;
 }
 
 function focus(title) {
@@ -63,19 +75,67 @@ function uniqueCodes(list) {
     return [...new Set(list.map(x => typeof x === 'string' ? x : x.code).filter(Boolean))];
 }
 
-function parseClause(clause, category, eventDev) {
+function stripReportingFrames(clause) {
+    let text = String(clause || '').trim();
+    // Strip trailing speaker attribution ("..., Turkey says", "..., according to Qatar", "– media")
+    // Require explicit punctuation separator so leading "Turkey says X struck Y" is never eaten from the right.
+    text = text.replace(/(?:,\s*|\s+[–—-]\s+)(?:(?:says?|said|reports?|reported|claims?|claimed|confirms?|confirmed|according\s+to)\s+[^,.;]{1,55}|[^,.;]{1,55}\s+(?:says?|said|reports?|reported|claims?|claimed|confirms?|confirmed))$/i, '').trim();
+    // Strip leading speaker attribution ("Turkey says Israel struck Iran") unless coreferential pronoun follows ("Iran says it struck Israel")
+    const leadAttr = text.match(/^(?:according\s+to\s+[^,.;]{1,50},\s*|[^,.;:]{1,65}\b(?:says?|said|claims?|claimed|reports?|reported|confirms?|confirmed|announces?|announced|states?|stated|warns?|warned)\s+(?:that\s+)?)/i);
+    if (leadAttr) {
+        const rest = text.slice(leadAttr[0].length).trim();
+        if (rest && !/^(?:it|its|they|their|he|his|she|her|we|our)\b/i.test(rest) && extractCountries(rest).some(c => !c.isMaritime)) {
+            text = rest;
+        }
+    }
+    return text;
+}
+
+function subjectChainBefore(text, mentions, verbIndex) {
+    const before = mentions.filter(m => m.endIndex <= verbIndex);
+    if (!before.length) return [];
+    const chain = [];
+    let idx = before.length - 1;
+    // Skip any mention preceded immediately by a non-subject preposition ("In Qatar, Iran strikes...")
+    while (idx >= 0 && PREP_BEFORE_RE.test(text.slice(0, before[idx].firstIndex))) idx--;
+    if (idx < 0) return [];
+    chain.unshift(before[idx]);
+    for (let k = idx - 1; k >= 0; k--) {
+        if (!COORD_SEP_RE.test(text.slice(before[k].endIndex, chain[0].firstIndex))) break;
+        if (PREP_BEFORE_RE.test(text.slice(0, before[k].firstIndex))) break;
+        chain.unshift(before[k]);
+    }
+    return chain;
+}
+
+function boundedAfterMentions(text, mentions, startIndex) {
+    const tail = text.slice(startIndex);
+    const bMatch = tail.match(TARGET_BOUNDARY_RE);
+    const limit = bMatch ? startIndex + bMatch.index : text.length;
+    return mentions.filter(m => m.firstIndex >= startIndex && m.endIndex <= limit);
+}
+
+function parseClause(rawClause, category, eventDev) {
+    const clause = stripReportingFrames(rawClause);
     const mentions = extractCountries(clause, { mentions: true }).filter(c => !c.isMaritime);
     if (!mentions.length) return { initiators: [], targets: [], posture: 'unknown', domain: null, joint: false };
 
-    const isPassiveBefore = idx => /\b(?:was|were|been|being|is|are|reportedly)\s+$/i.test(clause.slice(0, idx));
+    const isPassiveBefore = idx => /\b(?:was|were|been|being|is|are|be|get|gets|got)\s+$/i.test(clause.slice(0, idx));
     const isNeutralReportBefore = idx => /\b(?:reports?|reported|reporting|says?|said|claims?|claimed|announces?|announced)\s+$/i.test(clause.slice(0, idx));
 
     // 1. Defensive / Impact / Advisory / Diplomatic-Reaction Voice
     const defMatch = clause.match(DEFENSIVE_RE);
     const hasExplicitOffenseBeforeDef = defMatch && ACTIVE_KINETIC_VERB_RE.test(clause.slice(0, defMatch.index));
     if (defMatch && !hasExplicitOffenseBeforeDef) {
-        const originRe = /\b(?:launched\s+from|fired\s+from|from|by)\s+(?:the\s+)?$/i;
-        const initiators = uniqueCodes(mentions.filter(m => originRe.test(clause.slice(0, m.firstIndex))));
+        // Never use "by" as origin (e.g. "intercepted by Saudi Arabia" is the defender, not the attacker!)
+        const originRe = /\b(?:launched\s+from|fired\s+from|from)\s+(?:the\s+)?$/i;
+        const attOriginRe = /^\s+(?:missiles?|drones?|rockets?|air\s?strikes?|strikes?|attacks?|shelling)\b/i;
+        const initiators = uniqueCodes(mentions.filter(m => {
+            const pre = clause.slice(0, m.firstIndex);
+            if (originRe.test(pre) && !/\bevacuat\w*\s+[^,.;]{0,25}$/i.test(pre)) return true;
+            if (m.isDemonym && attOriginRe.test(clause.slice(m.endIndex)) && /\b(?:intercept(?:s|ed|ing)?|shot\s+down|shoots?\s+down|air\s+defen[cs]es?)\b/i.test(clause)) return true;
+            return false;
+        }));
         const initSet = new Set(initiators);
         const targets = uniqueCodes(mentions.filter(m => !initSet.has(m.code)));
         const isKineticDefense = /\b(?:intercept|shot down|shoots down|air defen|explosions?|sirens?)\b/i.test(clause);
@@ -86,6 +146,8 @@ function parseClause(clause, category, eventDev) {
     // 2. Active Kinetic Offensive Voice (only in security categories, never hypothetical/reviews/warnings)
     if (security.has(category) && !['review', 'warning'].includes(eventDev)) {
         // 2a. Coordinated/hyphenated strike modifier ("US-Israel strikes targeted Iran", "killed in US-Israeli strike")
+        // Scope targets strictly to grammatical target positions (forward preposition/verb or backward passive patient),
+        // never sweeping leading desk prefixes or downstream reaction clauses ("raise concerns for India") into targets.
         for (let i = 0; i < mentions.length; i++) {
             const chain = [mentions[i]];
             let end = mentions[i].endIndex;
@@ -94,10 +156,22 @@ function parseClause(clause, category, eventDev) {
                 chain.push(mentions[j]);
                 end = mentions[j].endIndex;
             }
-            if (STRIKE_MOD_HEAD_RE.test(clause.slice(end))) {
+            const headMatch = clause.slice(end).match(STRIKE_MOD_HEAD_RE);
+            if (headMatch) {
                 const initiators = uniqueCodes(chain);
                 const initSet = new Set(initiators);
-                const targets = uniqueCodes(mentions.filter(m => !initSet.has(m.code)));
+                const headEnd = end + headMatch[0].length;
+                const fwdTail = clause.slice(headEnd);
+                const fwdAllowed = /^\s+(?:(?:on|in|into|against|across|near|over|at)\b|(?:target(?:s|ed|ing)?|hits?|hitting|strikes?|struck|kill(?:s|ed|ing)?|bomb(?:s|ed|ing)?|destroy(?:s|ed|ing)?|damag(?:es?|ed|ing)|pound(?:s|ed|ing)?|shell(?:s|ed|ing)?|rock(?:s|ed|ing)?)\b)/i.test(fwdTail);
+                const fwdTargets = fwdAllowed
+                    ? boundedAfterMentions(clause, mentions, headEnd).filter(m => !initSet.has(m.code))
+                    : [];
+                const beforeChain = clause.slice(0, chain[0].firstIndex);
+                const bwdPassive = /\b(?:killed|dead|wounded|injured|struck|hit|bombed|targeted|pounded|shelled|damaged|destroyed|rocked|cut)\b[^,.;]{0,55}\b(?:in|by|from|during|after)\s+(?:an?\s+|the\s+|joint\s+|new\s+|fresh\s+|retaliatory\s+)?$/i.test(beforeChain);
+                const bwdTargets = bwdPassive
+                    ? mentions.filter(m => m.endIndex <= chain[0].firstIndex && !initSet.has(m.code))
+                    : [];
+                const targets = uniqueCodes([...fwdTargets, ...bwdTargets]);
                 if (initiators.length && targets.length) {
                     return { initiators, targets, posture: 'offensive', domain: 'kinetic', joint: initiators.length >= 2 };
                 }
@@ -107,10 +181,11 @@ function parseClause(clause, category, eventDev) {
         // 2b. Active or passive kinetic verb ("A and B attack C", "C fires missiles at X", "X killed by A")
         const verbMatch = clause.match(ACTIVE_KINETIC_VERB_RE);
         if (verbMatch && !isNeutralReportBefore(verbMatch.index)) {
-            const before = mentions.filter(m => m.endIndex <= verbMatch.index);
-            const after = mentions.filter(m => m.firstIndex >= verbMatch.index);
+            const before = subjectChainBefore(clause, mentions, verbMatch.index);
+            const after = boundedAfterMentions(clause, mentions, verbMatch.index);
+            // Only treat "by" as passive agent in Step 2b (locative "killed in Somalia" is a venue, not attacker!)
             const passiveBy = (isPassiveBefore(verbMatch.index) || /^(?:killed|struck|bombed|hit|targeted|shelled|pounded)$/i.test(verbMatch[0])) &&
-                after.length && /\b(?:in|by)\s+(?:an?\s+|the\s+)?$/i.test(clause.slice(verbMatch.index, after[0].firstIndex));
+                after.length && /\bby\s+(?:an?\s+|the\s+)?$/i.test(clause.slice(verbMatch.index, after[0].firstIndex));
             if (passiveBy && before.length) {
                 const initiators = uniqueCodes(after);
                 const initSet = new Set(initiators);
@@ -119,7 +194,9 @@ function parseClause(clause, category, eventDev) {
                     return { initiators, targets, posture: 'offensive', domain: 'kinetic', joint: initiators.length >= 2 };
                 }
             }
-            if (!isPassiveBefore(verbMatch.index) && before.length && after.length) {
+            const reducedPassiveLoc = /^(?:killed|struck|bombed|hit|targeted|shelled|pounded|wounded|injured)$/i.test(verbMatch[0]) &&
+                /^\s+(?:in|at|near|across|around|during|over)\b/i.test(clause.slice(verbMatch.index + verbMatch[0].length));
+            if (!isPassiveBefore(verbMatch.index) && !reducedPassiveLoc && before.length && after.length) {
                 const initiators = uniqueCodes(before);
                 const initSet = new Set(initiators);
                 const targets = uniqueCodes(after.filter(m => !initSet.has(m.code)));
@@ -133,8 +210,8 @@ function parseClause(clause, category, eventDev) {
     // 3. Active Coercive Diplomatic / Economic Voice ("X blocks Y embassy", "Y retaliates with sanctions on X")
     const coerceMatch = clause.match(ACTIVE_COERCIVE_VERB_RE);
     if (coerceMatch && !isPassiveBefore(coerceMatch.index) && !isNeutralReportBefore(coerceMatch.index)) {
-        const before = mentions.filter(m => m.endIndex <= coerceMatch.index);
-        const after = mentions.filter(m => m.firstIndex >= coerceMatch.index);
+        const before = subjectChainBefore(clause, mentions, coerceMatch.index);
+        const after = boundedAfterMentions(clause, mentions, coerceMatch.index);
         if (before.length && after.length) {
             const initiators = uniqueCodes(before);
             const initSet = new Set(initiators);
@@ -183,6 +260,7 @@ function extractDirectedRoles(s) {
                     belligerents: [...parsed.initiators].sort(),
                     targets: [...parsed.targets].sort(),
                     posture: parsed.posture,
+                    domain: parsed.domain,
                 });
             }
         } else if (parsed.posture === 'defensive' && parsed.initiators.length && parsed.targets.length) {
@@ -225,15 +303,10 @@ function extractDirectedRoles(s) {
                     }
                 }
             }
-            // Only let Gemini propose a joint co-belligerent set when either:
-            // - the keyless parser had no co-belligerent set yet AND the countries are grounded (not unmentioned bystanders),
-            // - and for kinetic coalitions, only on actual security/offensive events (never Geopolitical Tension/reviews).
-            const groundedInit = titleCountrySet.size >= 2
-                ? gInit.filter(c => titleCountrySet.has(c))
-                : gInit;
-            const groundedTgt = titleCountrySet.size >= 2
-                ? gTgt.filter(c => titleCountrySet.has(c))
-                : gTgt;
+            // Always ground Gemini co-belligerent sets against countries actually named in the headline
+            // so unmentioned background bystanders (even on 1-country headlines) can never forge a coalition.
+            const groundedInit = gInit.filter(c => titleCountrySet.has(c));
+            const groundedTgt = gTgt.filter(c => titleCountrySet.has(c));
             if (groundedInit.length >= 2 && groundedTgt.length >= 1 && (gPosture === 'coercive' || allowKinetic)) {
                 coBelligerentSets.push({
                     belligerents: [...groundedInit].sort(),
@@ -292,7 +365,7 @@ function analyzeIncident(s) {
         && (security.has(s.type) || (statecraft.has(s.type) && related.test(title)));
 
     const rawActors = extractActors(s.participants ? title : [title, ...(s.parties || [])].join(' '));
-    const nonStateActors = rawActors.filter(a => !STATE_ARMED_BRANCHES.has(a));
+    const nonStateActors = rawActors.filter(a => !STATE_MILITARY_ACTORS.has(a));
     const roles = eligible ? extractDirectedRoles(s) : { initiators: [], targets: [], posture: 'unknown', edges: [], coBelligerentSets: [] };
     // Include optional Gemini relation country codes into active set only when valid & non-overlapping
     const relEntries = Array.isArray(s.relations) ? s.relations : (s.relations && typeof s.relations === 'object' ? [s.relations] : []);
@@ -367,65 +440,59 @@ function attachStorylines(items, previous, now) {
         for (const js of a.roles.coBelligerentSets) jointSets.push(js);
     }
 
-    // Connected components of explicitly co-belligerent states, separated by domain ('kinetic' vs 'coercive')
-    // so a diplomatic/coercive tension mention (e.g. UK-US diplomatic call) never absorbs a non-belligerent
-    // bystander into an active kinetic war coalition, and a single state's separate bilateral conflict (e.g. US-Cuba)
-    // never merges transitively into a multilateral coalition.
+    // Group explicitly co-belligerent joint sets by domain ('kinetic' vs 'coercive') AND shared targets
+    // so two disjoint theaters sharing one member (e.g. {IL,US}->IR and {GB,US}->YE) NEVER transitively chain
+    // into one mega-coalition, and diplomatic bystanders NEVER enter an active shooting coalition.
     const coalitions = [];
     const kineticCoreCountries = new Set();
 
     for (const domain of ['kinetic', 'coercive']) {
-        const domainSets = jointSets.filter(js => (js.domain || (js.posture === 'offensive' ? 'kinetic' : 'coercive')) === domain);
+        const domainSets = jointSets
+            .filter(js => (js.domain || (js.posture === 'offensive' ? 'kinetic' : 'coercive')) === domain)
+            .map(js => ({
+                belligerents: js.belligerents.filter(b => !js.belligerents.some(o => o !== b && (hostilePair.has(b + '->' + o) || hostilePair.has(o + '->' + b)))),
+                targets: [...js.targets],
+            }))
+            .filter(js => js.belligerents.length >= 2 && js.targets.length >= 1);
         if (!domainSets.length) continue;
 
-        const coAdj = new Map();
-        const addCoEdge = (u, v) => {
-            if (u === v || hostilePair.has(u + '->' + v) || hostilePair.has(v + '->' + u)) return;
-            if (!coAdj.has(u)) coAdj.set(u, new Set());
-            if (!coAdj.has(v)) coAdj.set(v, new Set());
-            coAdj.get(u).add(v);
-            coAdj.get(v).add(u);
-        };
-        for (const js of domainSets) {
-            for (let i = 0; i < js.belligerents.length; i++) {
-                for (let j = i + 1; j < js.belligerents.length; j++) {
-                    addCoEdge(js.belligerents[i], js.belligerents[j]);
+        // Connected components over domainSets where two sets merge ONLY if they share >= 1 target
+        // AND share >= 1 belligerent without introducing mutual belligerent hostility.
+        const visitedSet = new Set();
+        for (let i = 0; i < domainSets.length; i++) {
+            if (visitedSet.has(i)) continue;
+            const bloc = new Set(domainSets[i].belligerents);
+            const opponents = new Set(domainSets[i].targets.filter(t => !bloc.has(t)));
+            visitedSet.add(i);
+            let grew = true;
+            while (grew) {
+                grew = false;
+                for (let j = 0; j < domainSets.length; j++) {
+                    if (visitedSet.has(j)) continue;
+                    const ds = domainSets[j];
+                    const sharesTarget = ds.targets.some(t => opponents.has(t));
+                    const sharesBelligerent = ds.belligerents.some(b => bloc.has(b));
+                    const noInternalHostility = ds.belligerents.every(b =>
+                        [...bloc].every(existing => !hostilePair.has(b + '->' + existing) && !hostilePair.has(existing + '->' + b))
+                    );
+                    if (sharesTarget && sharesBelligerent && noInternalHostility) {
+                        visitedSet.add(j);
+                        for (const b of ds.belligerents) bloc.add(b);
+                        for (const t of ds.targets) if (!bloc.has(t)) opponents.add(t);
+                        grew = true;
+                    }
                 }
             }
-        }
-
-        const visitedCo = new Set();
-        for (const node of [...coAdj.keys()].sort()) {
-            if (visitedCo.has(node)) continue;
-            const comp = [];
-            const queue = [node];
-            visitedCo.add(node);
-            while (queue.length) {
-                const cur = queue.shift();
-                comp.push(cur);
-                for (const nxt of [...(coAdj.get(cur) || [])].sort()) {
-                    if (!visitedCo.has(nxt)) { visitedCo.add(nxt); queue.push(nxt); }
-                }
-            }
-            if (comp.length < 2) continue;
-            const bloc = new Set(comp);
-            const opponents = new Set();
-            // Require AT LEAST 2 members of `bloc` acting jointly on the incident before adding its target to `opponents`
-            for (const js of domainSets) {
-                const jointCount = js.belligerents.filter(b => bloc.has(b)).length;
-                if (jointCount >= 2) {
-                    for (const t of js.targets) if (!bloc.has(t)) opponents.add(t);
-                }
-            }
-            if (!opponents.size) continue;
+            if (bloc.size < 2 || !opponents.size) continue;
             const core = [...new Set([...bloc, ...opponents])].sort();
-            // Don't create a duplicate coercive coalition overlapping an already-established kinetic coalition
             if (domain === 'coercive' && core.filter(c => kineticCoreCountries.has(c)).length >= 2) continue;
             const label = canonicalLabel(core);
             if (!label) continue;
             if (domain === 'kinetic') for (const c of core) kineticCoreCountries.add(c);
+            const key = 'coalition/' + core.join('/');
+            if (coalitions.some(k => k.key === key)) continue;
             coalitions.push({
-                key: 'coalition/' + core.join('/'),
+                key,
                 label,
                 countries: core,
                 coreSet: new Set(core),
