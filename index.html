@@ -106,6 +106,7 @@
               <option value="incident">Incidents</option>
             </select>
             <span id="storyCount"></span>
+            <button id="collapseLeftBtn" type="button" class="rail-collapse-btn" aria-label="Hide theaters panel" aria-expanded="true" title="Hide theaters panel ([)">«</button>
           </div>
           <div id="incidentScopeBar" class="incident-scope-bar hidden" role="group" aria-label="Incident scope filter"></div>
           <div id="evidenceTabs" class="segmented-tabs" role="tablist" aria-label="Verification state filter"></div>
@@ -121,7 +122,14 @@
 
       <!-- ZONE 3: Center Full-Bleed D3 Map Stage -->
       <section class="map-stage" id="mapStage" aria-label="Interactive global crisis map">
-        <div id="theaterBar" class="theater-bar" role="group" aria-label="Jump to geographic theater"></div>
+        <div class="map-top-bar">
+          <button id="reopenLeftBtn" type="button" class="rail-reopen-btn hidden" aria-label="Show theaters panel" aria-expanded="false" title="Show theaters panel ([)">» Theaters</button>
+          <div id="theaterBar" class="theater-bar" role="group" aria-label="Jump to geographic theater"></div>
+          <button id="reopenRightBtn" type="button" class="rail-reopen-btn hidden" aria-label="Show dossier panel" aria-expanded="false" title="Show dossier &amp; live wire (])">
+            <span id="reopenDossierDot" class="tab-dot hidden"></span>
+            <span>Dossier «</span>
+          </button>
+        </div>
 
         <svg id="worldSvg" class="world-svg" role="region" aria-label="Global situations map">
           <g id="mapViewport">
@@ -168,7 +176,7 @@
             <span>48h Live Wire</span>
             <span id="wireCountBadge" class="tab-badge">0</span>
           </button>
-          <button id="closeTabletRail" type="button" class="rail-close tablet-only" aria-label="Close rail">✕</button>
+          <button id="closeTabletRail" type="button" class="rail-close" aria-label="Hide dossier and live wire panel" aria-expanded="true" title="Hide dossier panel (])">»</button>
         </div>
 
         <div id="dossierView" class="intel-scroll hidden"></div>

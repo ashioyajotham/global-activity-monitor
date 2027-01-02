@@ -126,6 +126,16 @@
   }
 
   // ── Application State ──────────────────────────────────────────────────────
+  const LAYOUT_KEY = 'gam:ui:layout:v1';
+  function loadLayoutPrefs() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}');
+      return { leftCollapsed: Boolean(raw.leftCollapsed), rightCollapsed: Boolean(raw.rightCollapsed) };
+    } catch {
+      return { leftCollapsed: false, rightCollapsed: false };
+    }
+  }
+  const initialLayout = loadLayoutPrefs();
   const Notif = typeof Notifications !== 'undefined' ? Notifications : window.Notifications;
   const IS_DEBUG_MODE = new URLSearchParams(location.search).get('debug') === '1';
   const BASE_TITLE = document.title || 'Global Activity Monitor — OSINT Watch Floor';
@@ -156,6 +166,8 @@
     wireFilter: 'all',
     mobileTab: 'situations',
     theater: 'global',
+    leftCollapsed: initialLayout.leftCollapsed,
+    rightCollapsed: initialLayout.rightCollapsed,
     spiderClusterKey: null,
     trendCache: new Map(),
   };
@@ -194,6 +206,10 @@
     searchInput: document.getElementById('searchInput'),
     categorySelect: document.getElementById('categorySelect'),
     situationList: document.getElementById('situationList'),
+    collapseLeftBtn: document.getElementById('collapseLeftBtn'),
+    reopenLeftBtn: document.getElementById('reopenLeftBtn'),
+    reopenRightBtn: document.getElementById('reopenRightBtn'),
+    reopenDossierDot: document.getElementById('reopenDossierDot'),
     mapStage: document.getElementById('mapStage'),
     theaterBar: document.getElementById('theaterBar'),
     worldSvg: document.getElementById('worldSvg'),
@@ -383,8 +399,8 @@
     }
     if (window.innerWidth <= 899) {
       setMobileTab('dossier');
-    } else if (openDrawer && window.innerWidth <= 1279) {
-      el.intelRail.classList.add('drawer-open');
+    } else if (openDrawer) {
+      setRightCollapsed(false);
     }
     if (focusMap && Number.isFinite(act.lat) && Number.isFinite(act.lng)) {
       state.theater = 'custom';
@@ -1294,6 +1310,7 @@
     el.tabWire.classList.toggle('active', !isDossier);
     el.tabWire.setAttribute('aria-selected', String(!isDossier));
     el.dossierIndicator.classList.toggle('hidden', !state.selectedId);
+    el.reopenDossierDot?.classList.toggle('hidden', !state.selectedId);
     el.dossierView.classList.toggle('hidden', !isDossier);
     el.wireView.classList.toggle('hidden', isDossier);
 
@@ -1334,18 +1351,27 @@
     if (!act || !Number.isFinite(act.lat) || !Number.isFinite(act.lng)) return [];
     const lat = Number(act.lat), lng = Number(act.lng);
     const site = isSiteSpecific(act);
+    const sensor = act.locationPrecision === 'verified-sensor';
     const maritime = act.locationPrecision === 'maritime-theater';
-    const firmsZ = site ? 9 : 6;
+    const firmsZ = sensor ? 11 : site ? 10 : 6;
     const adsbZ = site ? 8 : 6;
     const marineZ = maritime ? 7 : site ? 10 : 6;
-    const satZ = site ? 13 : 7;
-    const osmZ = site ? 11 : 6;
+    const satZ = sensor ? 14 : site ? 13 : 7;
+    const osmZ = sensor ? 13 : site ? 11 : 6;
+    const lat5 = lat.toFixed(5), lng5 = lng.toFixed(5);
+    const lat4 = lat.toFixed(4), lng4 = lng.toFixed(4);
+    const satUrl = site
+      ? `https://www.google.com/maps/place/${lat5},${lng5}/@${lat5},${lng5},${satZ}z/data=!3m1!1e3`
+      : `https://www.google.com/maps/@${lat4},${lng4},${satZ}z/data=!3m1!1e3`;
+    const osmUrl = site
+      ? `https://www.openstreetmap.org/?mlat=${lat4}&mlon=${lng4}#map=${osmZ}/${lat4}/${lng4}`
+      : `https://www.openstreetmap.org/#map=${osmZ}/${lat4}/${lng4}`;
     return [
-      { label: 'NASA FIRMS', title: '24h satellite thermal hotspots (strikes, blasts, fires)', url: `https://firms.modaps.eosdis.nasa.gov/map/#d:24hrs;@${lng.toFixed(3)},${lat.toFixed(3)},${firmsZ}.00z` },
-      { label: 'ADS-B', title: 'Live airspace & military/diversion flights', url: `https://globe.adsbexchange.com/?lat=${lat.toFixed(4)}&lon=${lng.toFixed(4)}&zoom=${adsbZ}` },
-      { label: 'MarineTraffic', title: 'Live AIS vessel & chokepoint traffic', url: `https://www.marinetraffic.com/en/ais/home/centerx:${lng.toFixed(4)}/centery:${lat.toFixed(4)}/zoom:${marineZ}` },
-      { label: 'Google Sat', title: 'Satellite imagery at coordinates', url: `https://www.google.com/maps/@${lat.toFixed(4)},${lng.toFixed(4)},${satZ}z/data=!3m1!1e3` },
-      { label: 'OSM Map', title: 'OpenStreetMap terrain & infrastructure', url: `https://www.openstreetmap.org/?mlat=${lat.toFixed(4)}&mlon=${lng.toFixed(4)}#map=${osmZ}/${lat.toFixed(4)}/${lng.toFixed(4)}` },
+      { label: 'NASA FIRMS', title: site ? '24h satellite thermal hotspots centered on exact pin coordinates' : '24h satellite thermal hotspots (country-wide area view)', url: `https://firms.modaps.eosdis.nasa.gov/map/#d:24hrs;@${lng4},${lat4},${firmsZ}.00z` },
+      { label: 'ADS-B', title: 'Live airspace & military/diversion flights at coordinates', url: `https://globe.adsbexchange.com/?lat=${lat4}&lon=${lng4}&zoom=${adsbZ}` },
+      { label: 'MarineTraffic', title: 'Live AIS vessel & chokepoint traffic at coordinates', url: `https://www.marinetraffic.com/en/ais/home/centerx:${lng4}/centery:${lat4}/zoom:${marineZ}` },
+      { label: 'Google Sat', title: site ? 'Google Satellite imagery pinned at exact coordinates' : 'Google Satellite imagery (country-wide area view)', url: satUrl },
+      { label: 'OSM Map', title: site ? 'OpenStreetMap terrain & infrastructure pinned at exact coordinates' : 'OpenStreetMap terrain & infrastructure (country-wide area view)', url: osmUrl },
     ];
   }
 
@@ -1574,7 +1600,7 @@
           <div class="osint-pivots-box">
             <div class="osint-pivots-head">
               <span class="section-label" style="margin:0">OSINT Coordinate Pivots</span>
-              <span class="mono-muted">${escapeHtml(formatCoords(act.lat, act.lng))}</span>
+              <span class="mono-muted">${escapeHtml(formatCoords(act.lat, act.lng))}${isSiteSpecific(act) ? '' : ' · Area'}</span>
             </div>
             <div class="osint-pivots">
               ${pivots.map(pv => `<a class="pivot-link" href="${escapeHtml(pv.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(pv.title)}">${escapeHtml(pv.label)} ↗</a>`).join('')}
@@ -1753,7 +1779,52 @@
     renderRightRail();
   }
 
-  // ── Mobile 3-Tab Switcher ──────────────────────────────────────────────────
+  // ── Collapsible Left & Right Rails + Mobile 3-Tab Switcher ─────────────────
+  function isTabletViewport() {
+    return window.innerWidth >= 900 && window.innerWidth <= 1279;
+  }
+
+  function saveLayoutPrefs() {
+    try {
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify({
+        leftCollapsed: state.leftCollapsed,
+        rightCollapsed: state.rightCollapsed,
+      }));
+    } catch { /* ignore storage errors */ }
+  }
+
+  function applyRailLayout() {
+    const tablet = isTabletViewport();
+    el.workspace.classList.toggle('left-collapsed', state.leftCollapsed);
+    el.workspace.classList.toggle('right-collapsed', !tablet && state.rightCollapsed);
+    const rightClosed = tablet ? !el.intelRail.classList.contains('drawer-open') : state.rightCollapsed;
+    el.reopenLeftBtn?.classList.toggle('hidden', !state.leftCollapsed);
+    el.reopenRightBtn?.classList.toggle('hidden', !rightClosed);
+    el.collapseLeftBtn?.setAttribute('aria-expanded', String(!state.leftCollapsed));
+    el.reopenLeftBtn?.setAttribute('aria-expanded', String(!state.leftCollapsed));
+    el.closeTabletRail?.setAttribute('aria-expanded', String(!rightClosed));
+    el.reopenRightBtn?.setAttribute('aria-expanded', String(!rightClosed));
+    el.reopenDossierDot?.classList.toggle('hidden', !state.selectedId);
+  }
+
+  function setLeftCollapsed(collapsed) {
+    state.leftCollapsed = Boolean(collapsed);
+    saveLayoutPrefs();
+    applyRailLayout();
+    if (mapReady) resizeMap();
+  }
+
+  function setRightCollapsed(collapsed) {
+    if (isTabletViewport()) {
+      el.intelRail.classList.toggle('drawer-open', !collapsed);
+    } else {
+      state.rightCollapsed = Boolean(collapsed);
+      saveLayoutPrefs();
+    }
+    applyRailLayout();
+    if (mapReady) resizeMap();
+  }
+
   function setMobileTab(tab) {
     state.mobileTab = tab;
     el.workspace.setAttribute('data-mtab', tab);
@@ -2381,9 +2452,16 @@
     if (btn) selectSituation(btn.getAttribute('data-wire-sit'), { focusMap: true });
   });
 
-  // Tablet Drawer & Mobile Bottom Tabs
-  el.mobileWireToggle.addEventListener('click', () => el.intelRail.classList.toggle('drawer-open'));
-  el.closeTabletRail.addEventListener('click', () => el.intelRail.classList.remove('drawer-open'));
+  // Collapsible Rails, Tablet Drawer & Mobile Bottom Tabs
+  el.collapseLeftBtn?.addEventListener('click', () => setLeftCollapsed(true));
+  el.reopenLeftBtn?.addEventListener('click', () => setLeftCollapsed(false));
+  el.closeTabletRail?.addEventListener('click', () => setRightCollapsed(true));
+  el.reopenRightBtn?.addEventListener('click', () => setRightCollapsed(false));
+  el.mobileWireToggle?.addEventListener('click', () => {
+    el.intelRail.classList.toggle('drawer-open');
+    applyRailLayout();
+  });
+  window.addEventListener('resize', applyRailLayout);
   el.mobileTabs.addEventListener('click', e => {
     const btn = e.target.closest('[data-mtab]');
     if (btn) setMobileTab(btn.getAttribute('data-mtab'));
@@ -2512,7 +2590,15 @@
       el.telemetryBtn.setAttribute('aria-expanded', 'false');
       el.alertBtn.setAttribute('aria-expanded', 'false');
       el.intelRail.classList.remove('drawer-open');
+      applyRailLayout();
       renderPins();
+    } else if (e.key === '[' && !inInput && window.innerWidth >= 900) {
+      e.preventDefault();
+      setLeftCollapsed(!state.leftCollapsed);
+    } else if (e.key === ']' && !inInput && window.innerWidth >= 900) {
+      e.preventDefault();
+      const rightClosed = isTabletViewport() ? !el.intelRail.classList.contains('drawer-open') : state.rightCollapsed;
+      setRightCollapsed(!rightClosed);
     } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !inInput) {
       const groups = groupCards(getFilteredActivities());
       const list = groups.map(g => g.lead);
@@ -2533,6 +2619,7 @@
 
   // ── Bootstrap ──────────────────────────────────────────────────────────────
   el.workspace.setAttribute('data-mtab', state.mobileTab);
+  applyRailLayout();
   tickClock();
   syncNotificationControls();
   renderAlertCenter();

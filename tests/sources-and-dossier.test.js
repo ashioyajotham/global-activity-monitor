@@ -164,10 +164,22 @@ test('Dossier helpers generate all 5 OSINT coordinate pivots, evolution mileston
     };
     const pivots = ctx.buildOsintPivots(sit);
     assert.deepEqual(Array.from(pivots, p => p.label), ['NASA FIRMS', 'ADS-B', 'MarineTraffic', 'Google Sat', 'OSM Map']);
-    assert.ok(pivots[0].url.includes('43.650,3.110,9.00z'));
+    assert.ok(pivots[0].url.includes('43.6500,3.1100,10.00z'));
     assert.ok(pivots[1].url.includes('lat=3.1100&lon=43.6500'));
     assert.ok(pivots[2].url.includes('centerx:43.6500/centery:3.1100'));
-    assert.ok(pivots[3].url.includes('3.1100,43.6500,13z'));
+    assert.ok(pivots[3].url.includes('/maps/place/3.11000,43.65000/@3.11000,43.65000,13z/data=!3m1!1e3'));
+    assert.ok(pivots[4].url.includes('mlat=3.1100&mlon=43.6500'));
+
+    // Country centroid pins stay area-zoomed without dropping a fake street-level pin
+    const centroidPivots = ctx.buildOsintPivots({
+        ...sit,
+        region: 'Somalia',
+        locationPrecision: 'country-approximate',
+    });
+    assert.ok(centroidPivots[0].url.includes('43.6500,3.1100,6.00z'));
+    assert.ok(!centroidPivots[3].url.includes('/maps/place/'));
+    assert.ok(centroidPivots[3].url.includes('/maps/@3.1100,43.6500,7z/data=!3m1!1e3'));
+    assert.ok(!centroidPivots[4].url.includes('mlat='));
 
     const pts = [
         { score: 5.0, evidenceState: 'developing', sourceDiversity: 1, recorded_at: '2027-01-02T07:00:00Z' },
