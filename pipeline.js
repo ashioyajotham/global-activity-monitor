@@ -2,7 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const { attachStorylines, updateTitle, focus } = require('./storylines');
-const { extractCountries, extractActors, lookupCountry } = require('./countries-data');
+const { extractCountries, extractActors, lookupCountry, COUNTRIES } = require('./countries-data');
 const { resolvePlace } = require('./geo-engine');
 const { cosineSimilarity, buildIdfTable, idfCosineSimilarity } = require('./embeddings');
 
@@ -93,6 +93,73 @@ const NUM_CORE = '(?:\\d{1,6}|one|two|three|four|five|six|seven|eight|nine|ten|e
 const NUM = `(?:(?:at\\s+least|more\\s+than|over|up\\s+to|nearly|about|around|some)\\s+)?${NUM_CORE}`;
 const VICTIM_NOUNS = '(?:people|palestinians?|israelis?|ukrainians?|russians?|civilians?|soldiers?|troops?|schoolchildren|children|child|women|woman|men|man|hostages?|foreigners?|miners?|villagers?|residents?|migrants?|protesters?|journalists?|medics?|paramedics?|aid\\s+workers?|fighters?|militants?|rebels?|servicemen|sailors?|pilots?)';
 
+const SLUG_ISO_STOP = new Set([
+    'in','at','by','to','of','no','is','as','be','do','it','so','me','my','am','id','or','an','up','on','we','he',
+]);
+const SOVEREIGN_SLUG_MAP = new Map();
+for (const c of COUNTRIES) {
+    const code = c.code.toLowerCase();
+    SOVEREIGN_SLUG_MAP.set(code, code);
+    const single = c.name.toLowerCase();
+    if (/^[a-z]+$/.test(single) && single.length >= 3) SOVEREIGN_SLUG_MAP.set(single, code);
+    for (const alias of [...(c.abbrevs || []), ...(c.altNames || [])]) {
+        const cleanAlias = alias.toLowerCase().replace(/\./g, '');
+        if (/^[a-z]+$/.test(cleanAlias) && cleanAlias.length >= 2) SOVEREIGN_SLUG_MAP.set(cleanAlias, code);
+    }
+}
+
+/**
+ * Canonicalizes bilateral/multilateral country tokens inside an incidentKey slug
+ * so reversed orders ("us-iran-strikes" vs "iran-us-strikes") produce identical keys.
+ */
+function canonicalizeIncidentKey(rawKey) {
+    if (typeof rawKey !== 'string' || !rawKey.trim()) return null;
+    const slug = rawKey.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+    if (!slug) return null;
+    const parts = slug.split('-').filter(Boolean);
+    const resolveCountryToken = (tok, allowStop) => {
+        if (!SOVEREIGN_SLUG_MAP.has(tok)) return null;
+        if (tok.length === 2 && SLUG_ISO_STOP.has(tok) && !allowStop) return null;
+        return SOVEREIGN_SLUG_MAP.get(tok);
+    };
+    const out = [];
+    for (let i = 0; i < parts.length; ) {
+        const firstCode = resolveCountryToken(parts[i], i === 0);
+        if (!firstCode) { out.push(parts[i++]); continue; }
+        const runCodes = [firstCode];
+        let j = i + 1;
+        while (j < parts.length) {
+            const nextCode = resolveCountryToken(parts[j], false);
+            if (!nextCode) break;
+            runCodes.push(nextCode);
+            j++;
+        }
+        if (runCodes.length >= 2) out.push(...[...new Set(runCodes)].sort());
+        else out.push(parts[i]);
+        i = j;
+    }
+    return out.join('-').slice(0, 64);
+}
+
+const COORD_SEP_RE = /^(?:\s*[-/]\s*|\s*,\s*|\s+(?:and|or)\s+|,\s+(?:and|or)\s+)$/i;
+const HYPHEN_PARTICIPLE_RE = /^-(?:led|backed|allied|aligned|made|built|linked|owned|flagged|trained|supplied|funded|brokered|mediated|run|based|style|bound)\b/i;
+const ATTRIBUTIVE_HEAD_RE = /^(?:'s|’s)?\s+(?:(?:joint|military|air|naval|ground|special|armed|diplomatic|intelligence|nuclear|ballistic|cruise|drone|missile|retaliatory|defensive|offensive)\s+){0,2}(?:embass(?:y|ies)|consulates?|missions?|troops?|forces?|soldiers?|servicemen|personnel|military|army|navy|air\s+force|marines?|guards?|strikes?|air\s?strikes?|attacks?|assaults?|raids?|bombings?|shelling|offensives?|operations?|campaigns?|positions?|bases?|airbases?|outposts?|installations?|facilities?|interests?|assets?|targets?|intelligence|officials?|diplomats?|envoys?|ambassadors?|staff|citizens?|nationals?|warships?|ships?|vessels?|tankers?|carriers?|submarines?|aircraft|warplanes?|jets?|fighters?|bombers?|helicopters?|drones?|missiles?|rockets?|weapons?|munitions?|sanctions?|tariffs?|embargoes?|blockades?)\b/i;
+
+function isAttributiveModifier(text, mentions, idx) {
+    const cur = mentions[idx];
+    if (cur.isDemonym) return true;
+    // Named cities/regions (e.g. "in Gaza raid", "Beirut bombing") denote venues, never foreign actor modifiers.
+    if ((cur.specificity || 1) >= 2) return false;
+    if (HYPHEN_PARTICIPLE_RE.test(text.slice(cur.endIndex))) return true;
+    let end = cur.endIndex;
+    for (let j = idx + 1; j < mentions.length; j++) {
+        const gap = text.slice(end, mentions[j].firstIndex);
+        if (!COORD_SEP_RE.test(gap)) break;
+        end = mentions[j].endIndex;
+    }
+    return ATTRIBUTIVE_HEAD_RE.test(text.slice(end));
+}
+
 function extractEventFrame(title, snippet, countries) {
     const rawText = `${title}. ${snippet}`;
     const theaterText = rawText.replace(SECONDARY_VENUE_CLAUSES, ' ');
@@ -110,11 +177,10 @@ function extractEventFrame(title, snippet, countries) {
         .split(/(?:[.!?]\s+(?=[A-Z])|\bmeanwhile\b|,?\s+while\s+)/i, 1)[0];
     const titleCountries = extractCountries(lead, { mentions: true });
     const detailCountries = extractCountries(detail, { mentions: true });
-    const targetRe = /\b(?:attacks?|air\s?strikes?|strikes?|struck|invades?|invaded|bomb(?:s|ed|ing)?|shells?|shelling|raids?|hit|hits|downed)\s+(?:on|in|near|across|against|over|off)?\s*(?:the\s+|northern\s+|southern\s+|eastern\s+|western\s+|central\s+)?$/i;
+    const targetRe = /\b(?:attacks?|air\s?strikes?|strikes?|struck|invades?|invaded|bomb(?:s|ed|ing)?|shells?|shelling|raids?|hit|hits|downed|targets?|targeted|targeting)\s+(?:on|in|near|across|against|over|off)?\s*(?:the\s+|northern\s+|southern\s+|eastern\s+|western\s+|central\s+)?$/i;
     const prepRe = /\b(?:in|near|around|across|off|over|at)\s+(?:the\s+)?(?:(?:north|south|east|west)ern\s+|central\s+)?$/i;
     function locate(text, mentions, headline) {
-        const places = mentions.filter(c => !c.isDemonym &&
-            !/^\s+(?:embassy|consulate|troops|forces|soldiers|military|army|navy)\b/i.test(text.slice(c.endIndex)));
+        const places = mentions.filter((c, idx) => !isAttributiveModifier(text, mentions, idx));
         const before = c => text.slice(0, c.firstIndex);
         const target = places.find(c => targetRe.test(before(c)));
         if (target) return { place: target, reason: 'action target' };
@@ -308,7 +374,7 @@ const patterns = {
     metaphorDisaster: /\b(blue|red|political|electoral|media|cultural|economic)\s+(tsunami|earthquake|wildfire|flood)\b|\b(tsunami|flood)\s+of\b/i,
     historical: /\b(anniversary|commemorat\w*|on this day|in (?:19\d\d|20[01]\d)|over a 20[012]\d|history of|historical|decades ago|last month|last year|months ago|years ago|exclusive look .* following|ww2|world war ii)\b/i,
     hypotheticalHeadline: /\b(would be open to|open to attack|backs? joint .* attack|what (?:happens )?if|could .* explode in space)\b/i,
-    tensionHeadline: /\b(accuses?|accused|blames?|blamed|warns?|warned|condemns?|condemned|denounces?|summons?|summoned|expels?|expelled|sanctions?|embargo|retaliat\w*|spy agency|espionage|sabotage)\b/i,
+    tensionHeadline: /\b(accuses?|accused|blames?|blamed|warns?|warned|condemns?|condemned|denounces?|summons?|summoned|expels?|expelled|sanctions?|embargo|retaliat\w*|spy agency|espionage|sabotage|(?:blocks?|closes?|shuts?(?:\s+down)?|raids?|storms?|seizes?)\s+(?:[A-Za-z.'-]+\s+){0,3}(?:embass(?:y|ies)|consulates?|diplomatic\s+mission)|(?:severs?|cuts?|suspends?|freezes?)\s+(?:[A-Za-z.'-]+\s+){0,2}diplomatic\s+(?:ties|relations)|recalls?\s+(?:its\s+)?(?:un\s+)?(?:ambassador|envoy)|closes?\s+(?:its\s+)?airspace)\b/i,
     diplomaticHeadline: /\b(strengthen cooperation|boost ties|restore diplomatic ties|diplomatic ties|peace talks|ceasefire talks|sign(?:s|ed)? .* treaty|bilateral talks)\b/i,
     insurgencyContext: /\b(militants?|insurgents?|extremists?|terrorists?|jihadists?|bandits?|gunmen|car bomb|suicide bomb\w*|roadside bomb|ied|hostages?|kidnap\w*|abduct\w*|ambush\w*|mine (?:camp )?attack|attack on .* mine|villages? attacked|attacks? in .* (?:plateau|villages?|communities)|boko haram|al[- ]shabaab|isis|isil|islamic state|bla|baloch liberation)\b/i,
     maritimeInterdictionContext: /\b((?:lpg\s+|oil\s+|cargo\s+)?tanker|merchant\s+(?:ship|vessel)|drug\s+boat|alleged\s+drug\s+boat|smuggling\s+vessel|coast\s+guard|naval\s+interdiction)\b/i,
@@ -337,7 +403,8 @@ const RULES = [
     ['Armed Conflict', 5, /\b(air\s?strikes?|shelling|bombardment|armed clashes?|gunbattle|firefight|precision munitions|bomb (?:attack|explodes?|exploded)|gunfire)\b/i],
     ['Armed Conflict', 5, /\b(?:missile|drone|rocket|mortar|artillery|military|militant|rebel|insurgent|terrorist|gunmen|troops?|forces?|idf|rsf|houthis?|hamas|hezbollah)\s+(?:attacks?|strikes?|struck|hit|hits|raids?|assaults?|ambush|bombing)\b/i],
     ['Armed Conflict', 5, /\b(?:attacks?|strikes?|raids?|bombing)\s+(?:on|in|near|hit|target|against)\s+(?:[A-Z][A-Za-z'-]+|(?:lpg\s+|oil\s+)?tanker|ship|vessel|warships?|airbase|military|mine|tower|power\s+(?:plant|grid)|port|airport)\b/i],
-    ['Military Operations', 5.5, /\b(?:fighter jets?|warplanes?|aircraft|helicopters?|jets?)\s+(?:downed|shot down|intercepted)\b|\bfriendly fire\b/i],
+    ['Armed Conflict', 5, /\b(?:fir(?:es?|ed)|launch(?:es|ed)?)\s+(?:a\s+|new\s+|retaliatory\s+|joint\s+|military\s+|barrage\s+of\s+)?(?:missiles?|rockets?|drones?|shells?|artillery|campaign|offensive)\s+(?:at|on|into|toward|against)\s+[A-Z][A-Za-z'-]+\b/i],
+    ['Military Operations', 5.5, /\b(?:fighter jets?|warplanes?|aircraft|helicopters?|jets?|missiles?|drones?|rockets?)\s+(?:downed|shot down|intercepted)\b|\bair\s+defen[cs]es?\s+(?:intercept\w*|shoot\w*\s+down|down(?:s|ed)?)\b|\bfriendly fire\b/i],
     ['Disaster', 5, /\b(earthquake|tsunami|wildfire|flooding|floods?|cyclone|typhoon|hurricane|mass evacuation|state of emergency)\b/i],
     ['Humanitarian Crisis', 5.5, /\b(?:\d[\d,]*|thousands|tens of thousands|hundreds of thousands)\s+(?:tents?|homes?|shelters?)\s+(?:damaged|destroyed|flooded)\b/i],
     ['Humanitarian Crisis', 5, /\b(refugees?|displace[sd]?|displacement|famine|starvation|humanitarian (?:crisis|emergency)|aid deliveries|relief supplies)\b/i],
@@ -495,9 +562,11 @@ function classifyCandidate(article) {
             evidence: [{ text: title, matched: measure }], reasons: ['government-measure'] };
     }
 
-    // Headline-framed statecraft vs. interstate tension (prevents snippet words like "hybrid attacks" from hijacking speeches/accusations into Armed Conflict)
-    const titleHasDirectFatalities = new RegExp(`\\b(?:kill|kills|killed|dead|deaths?)\\b`, 'i').test(title);
-    if (!titleHasDirectFatalities) {
+    // Headline-framed statecraft vs. interstate tension (prevents snippet words like "hybrid attacks" from hijacking speeches/accusations into Armed Conflict,
+    // while never demoting actual completed kinetic strikes like "launches retaliatory airstrikes" into Geopolitical Tension)
+    const titleHasDirectKinetic = /\b(?:kill|kills|killed|killing|dead|deaths?|(?<!potential\s|possible\s|threatens?\s|warns?\s+of\s)(?:air\s?strikes?|missile\s+strikes?|drone\s+strikes?|bombing|bombed|shelling|shelled)|(?:launch(?:es|ed)?|fir(?:es?|ed))\s+(?:a\s+|new\s+|retaliatory\s+|joint\s+)?(?:air\s?strikes?|strikes?|missiles?|drones?|rockets?|campaign|offensive))\b/i.test(title)
+        && !/\b(?:warns?\s+(?:of|against|that)|threatens?\s+to|could|would|might|may|if|review(?:s|ing)?|consider(?:s|ing)?|weigh(?:s|ing)?)\b/i.test(title);
+    if (!titleHasDirectKinetic) {
         if (patterns.diplomaticHeadline.test(title)) {
             const m = title.match(patterns.diplomaticHeadline);
             return {
@@ -637,9 +706,12 @@ function compatible(a, b, idfMap = null) {
     if (specific(a.location) && specific(b.location) && a.location.country === b.location.country &&
         a.location.name.toLowerCase() !== b.location.name.toLowerCase()) return false;
 
-    // Tier 1: Exact Gemini structured incidentKey match within the same country/maritime theater
-    const keyA = a.triage?.incidentKey, keyB = b.triage?.incidentKey;
-    if (keyA && keyB && keyA === keyB && a.location?.country === b.location?.country) {
+    // Tier 1: Exact canonicalized Gemini structured incidentKey match (including order-independent bilateral country-approximate reports)
+    const keyA = canonicalizeIncidentKey(a.triage?.incidentKey), keyB = canonicalizeIncidentKey(b.triage?.incidentKey);
+    const sameParticipants = a.participants?.length >= 2 &&
+        [...a.participants].sort().join(',') === [...(b.participants || [])].sort().join(',');
+    const bothCountryApprox = !specific(a.location) && !specific(b.location);
+    if (keyA && keyB && keyA === keyB && (a.location?.country === b.location?.country || (sameCategory && bothCountryApprox && sameParticipants))) {
         return true;
     }
 
@@ -649,7 +721,21 @@ function compatible(a, b, idfMap = null) {
         if (a.embedding && b.embedding) return cosineSimilarity(a.embedding, b.embedding) >= 0.78;
         return similarity(a.title, b.title) >= 0.35;
     }
-    if (!a.location || !b.location || a.location.country !== b.location.country) return false;
+    if (!a.location || !b.location) return false;
+    if (a.location.country !== b.location.country) {
+        // Bilateral country-approximate symmetry: prevents "US-Iran ..." (loc US) vs "Iran-US ..." (loc IR)
+        // from splitting the exact same incident across opposite country centroids, while never merging
+        // distinct named cities or opposite-location specific venues.
+        if (!sameCategory || !bothCountryApprox || !sameParticipants) return false;
+        if (!a.participants.includes(a.location.country) || !b.participants.includes(b.location.country)) return false;
+        if (a.embedding && b.embedding) return cosineSimilarity(a.embedding, b.embedding) >= 0.84;
+        const countryWords = [...a.participants].flatMap(code => tokens(lookupCountry(code)?.name || code));
+        const excludedBoth = new Set([...STOP_WORDS, ...countryWords]);
+        const titleSim = idfMap
+            ? idfCosineSimilarity(tokens(a.title), tokens(b.title), idfMap, excludedBoth)
+            : similarity(a.title, b.title, [...excludedBoth]);
+        return titleSim >= 0.42;
+    }
 
     const bothSpecific = (a.location.specificity || 1) > 1 && (b.location.specificity || 1) > 1;
     const distKm = haversineKm(a.location.lat, a.location.lng, b.location.lat, b.location.lng);
@@ -963,6 +1049,16 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
             ? `Developing · ${supporting.length} reporting origins, location unresolved`
             : describeCorroboration(evidenceState, confidence, independent.length);
 
+        const relEntries = group.map(a => a.triage?.relations).filter(Boolean);
+        const relations = relEntries.length ? {
+            initiators: [...new Set(relEntries.flatMap(r => r.initiators || []))].sort(),
+            targets: [...new Set(relEntries.flatMap(r => r.targets || []))].sort(),
+            posture: relEntries.find(r => r.posture === 'offensive')?.posture
+                || relEntries.find(r => r.posture === 'coercive')?.posture
+                || relEntries.find(r => r.posture === 'defensive')?.posture
+                || relEntries[0].posture || 'unknown',
+        } : undefined;
+
         situations.push({
             id,
             name: `${representative.location?.name || 'Location uncertain'} · ${category}`,
@@ -991,6 +1087,7 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
             corroborationLabel,
             parties,
             participants: representative.participants,
+            ...(relations ? { relations } : {}),
             region: representative.location?.name || (representative.participants.length === 1
                 ? lookupCountry(representative.participants[0]).name + ' mentioned · site unverified' : 'Location unverified'),
             topArticles: group.map(a => {
@@ -1159,6 +1256,7 @@ module.exports = {
     WINDOW_MS,
     NEWS_RIVER_WINDOW_MS,
     canonicalUrl,
+    canonicalizeIncidentKey,
     validDate,
     normalizeArticle,
     casualtySeverity,

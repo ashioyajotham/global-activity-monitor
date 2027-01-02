@@ -504,54 +504,201 @@
   // Filters apply to incidents first. A hidden lead must never reappear via a group.
   const viewMode = document.getElementById('storyMode');
   const expanded = new Set();
+  const TOPIC_STOP = new Set([
+    'the','a','an','in','on','of','to','and','for','with','at','as','by','is','are','was','were','be','after',
+    'says','said','say','from','over','into','amid','that','this','its','it','has','have','had','will','new',
+    'year','years','day','days','news','report','reports','live','updates','latest','hit','hits','near','across',
+  ]);
+  function topicTokens(text, excludeStr = '') {
+    const exclude = new Set((String(excludeStr).toLowerCase().match(/[a-z0-9]+/g) || []));
+    return new Set((String(text || '').toLowerCase().match(/[a-z0-9]+/g) || [])
+      .filter(w => w.length > 2 && !TOPIC_STOP.has(w) && !exclude.has(w)));
+  }
+  function tokenCosine(a, b) {
+    if (!a.size || !b.size) return 0;
+    let hit = 0;
+    for (const w of a) if (b.has(w)) hit++;
+    return hit / Math.sqrt(a.size * b.size);
+  }
+  function groupCountryTopics(members, countryName = '') {
+    const buckets = [];
+    for (const item of members) {
+      const text = item.headline || item.brief || '';
+      const toks = topicTokens(text, countryName);
+      const storyId = item.storyline?.id || null;
+      const hit = buckets.find(b => {
+        if (storyId && b.storyId) return storyId === b.storyId;
+        if (storyId || b.storyId) return false;
+        if (b.category !== item.type) return false;
+        return b.items.some((other, idx) => {
+          // If both incidents are in the same specific city, ignore the city name itself so two
+          // unrelated events in one city (e.g. LA wildfire vs LA earthquake) never merge on location.
+          if (item.region && other.region && item.region === other.region && item.region !== countryName) {
+            const excl = `${countryName} ${item.region}`;
+            return tokenCosine(topicTokens(text, excl), topicTokens(other.headline || other.brief || '', excl)) >= 0.18;
+          }
+          return tokenCosine(b.toks[idx], toks) >= 0.18;
+        });
+      });
+      if (hit) {
+        hit.items.push(item);
+        hit.toks.push(toks);
+      } else {
+        buckets.push({
+          id: storyId || item.id,
+          storyId,
+          category: item.type || 'Unclassified',
+          storylineLabel: item.storyline?.label || null,
+          items: [item],
+          toks: [toks],
+        });
+      }
+    }
+    return buckets.map(b => {
+      const top = b.items[0];
+      const regions = [...new Set(b.items.map(x => x.region).filter(Boolean))];
+      const label = b.storylineLabel
+        ? `${b.storylineLabel}`
+        : `${b.category}${regions.length === 1 && regions[0] !== countryName ? ' · ' + regions[0] : ''}`;
+      return { id: b.id, category: b.category, label, storylineLabel: b.storylineLabel, items: b.items, topScore: Math.max(...b.items.map(x => x.rankScore || 0)) };
+    }).sort((a, b) => b.topScore - a.topScore);
+  }
+
+  function storyKindBadge(story) {
+    if (!story) return '';
+    if (story.kind === 'counter-offensive') return '<span class="story-kind-badge kind-counter">⚔ COUNTER-OFFENSIVE FRONT</span>';
+    if (story.kind === 'retaliation') return '<span class="story-kind-badge kind-counter">⚡ RETALIATORY FRONT</span>';
+    if (story.kind === 'coalition') return '<span class="story-kind-badge kind-coalition">COALITION</span>';
+    if (story.kind === 'actor') return '<span class="story-kind-badge kind-actor">ACTOR FRONT</span>';
+    return '';
+  }
+
   function groupCards(list) {
     const mode = viewMode.value;
     const groups = new Map();
     for (const a of list) {
-      const key = mode === 'country' && a.theater ? 'country-' + a.theater.code
-        : mode === 'story' && a.storyline ? a.storyline.id : 'incident-' + a.id;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(a);
+      if (mode === 'story') {
+        if (!a.storyline) continue;
+        const key = a.storyline.id;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(a);
+      } else if (mode === 'country') {
+        const code = a.theater?.code || (a.locationKey && a.locationKey.split(':')[0] !== 'OC' ? a.locationKey.split(':')[0] : null);
+        const key = code ? 'country-' + code : 'incident-' + a.id;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(a);
+      } else {
+        groups.set('incident-' + a.id, [a]);
+      }
     }
     return [...groups].map(([key, members]) => {
       const first = members[0];
       const lead = mode === 'story' ? members.find(a => a.id === first.storyline?.leadId) || first : first;
-      const label = mode === 'country' ? first.theater?.name : members.length > 1 ? first.storyline?.label : null;
-      return { key, members, lead, label };
+      const label = mode === 'country'
+        ? (first.theater?.name || first.region || 'Unlocated')
+        : mode === 'story'
+          ? first.storyline?.label
+          : null;
+      const topics = mode === 'country' ? groupCountryTopics(members, label || '') : null;
+      return { key, members, lead, label, topics, story: mode === 'story' ? first.storyline : null };
     });
   }
   function related(act) {
     return act.storyline ? state.activities.filter(a => a.storyline?.id === act.storyline.id) : [act];
   }
-  function timeline(members, selected) {
-    return [...members].sort((a,b) => Date.parse(b.newestEvidenceAt) - Date.parse(a.newestEvidenceAt))
-      .map(a => `<button type="button" class="story-step" data-sit="${escapeHtml(a.id)}" aria-pressed="${a.id === selected}">
-        <span>${escapeHtml(a.region || 'Unlocated')} · ${escapeHtml(relativeTime(a.newestEvidenceAt || a.lastChecked))} · ${escapeHtml(a.evidenceState)}</span>
-        <strong>${escapeHtml(a.type)} · ${escapeHtml(a.score ?? '—')}</strong>
-        ${escapeHtml(a.headline || a.brief)}
-      </button>`).join('');
+  function renderStoryStep(a, selected, { showRole = false } = {}) {
+    const role = a.storyline?.memberRole;
+    const sub = a.storyline?.subTheater;
+    const roleTag = showRole && role && role !== 'core'
+      ? `<em class="role-tag role-${escapeHtml(role)}">${role === 'diplomatic' ? 'DIPLOMATIC' : 'SPILLOVER'}${sub ? ' · ' + escapeHtml(sub.toUpperCase()) : ''}</em>`
+      : (showRole && sub ? `<em class="role-tag role-spillover">+ ${escapeHtml(sub.toUpperCase())}</em>` : '');
+    return `<button type="button" class="story-step ${role && role !== 'core' ? 'step-spillover' : ''}" data-sit="${escapeHtml(a.id)}" aria-pressed="${a.id === selected}">
+      <span>${roleTag}${escapeHtml(a.region || 'Unlocated')} · ${escapeHtml(relativeTime(a.newestEvidenceAt || a.lastChecked))} · ${escapeHtml(a.evidenceState)}</span>
+      <strong>${escapeHtml(a.type)} · ${escapeHtml(a.score ?? '—')}</strong>
+      ${escapeHtml(a.headline || a.brief)}
+    </button>`;
+  }
+  function timeline(members, selected, { groupRoles = false } = {}) {
+    const byTime = arr => [...arr].sort((a, b) => Date.parse(b.newestEvidenceAt || 0) - Date.parse(a.newestEvidenceAt || 0));
+    if (!groupRoles) {
+      return byTime(members).map(a => renderStoryStep(a, selected)).join('');
+    }
+    const core = byTime(members.filter(a => !a.storyline?.memberRole || a.storyline.memberRole === 'core'));
+    const spill = byTime(members.filter(a => a.storyline?.memberRole && a.storyline.memberRole !== 'core'));
+    let html = '';
+    if (core.length) {
+      html += (spill.length ? `<div class="story-subhead">Core Front Developments (${core.length})</div>` : '')
+        + core.map(a => renderStoryStep(a, selected, { showRole: true })).join('');
+    }
+    if (spill.length) {
+      html += `<div class="story-subhead subhead-spillover">Spillover Sub-Theaters (${spill.length})</div>`
+        + spill.map(a => renderStoryStep(a, selected, { showRole: true })).join('');
+    }
+    return html;
+  }
+  function renderCountryTopics(topics, selected) {
+    return topics.map(t => `
+      <div class="country-topic-group">
+        <div class="story-subhead">${escapeHtml(t.label)} <span class="mono-muted">(${t.items.length})</span></div>
+        ${timeline(t.items, selected)}
+      </div>
+    `).join('');
   }
   function storyPanel(act) {
     const story = act.storyline;
     if (!story) return '';
     const members = related(act);
+    const coreN = members.filter(a => !a.storyline?.memberRole || a.storyline.memberRole === 'core').length;
+    const spillN = members.length - coreN;
     const changes = story.previousType ? `Previously ${escapeHtml(story.previousType)} · ${escapeHtml(relativeTime(story.changedAt))} ago` : '';
+    const parentLead = story.parentStoryId
+      ? state.activities.find(a => a.storyline?.id === story.parentStoryId && a.id === a.storyline.leadId) ||
+        state.activities.find(a => a.storyline?.id === story.parentStoryId)
+      : null;
+    const childFronts = [];
+    const seenChildIds = new Set();
+    for (const a of state.activities) {
+      if (a.storyline?.parentStoryId === story.id && !seenChildIds.has(a.storyline.id)) {
+        seenChildIds.add(a.storyline.id);
+        const lead = state.activities.find(x => x.storyline?.id === a.storyline.id && x.id === a.storyline.leadId) || a;
+        childFronts.push({ story: a.storyline, lead });
+      }
+    }
     return `<section class="story-panel">
-      <div class="section-label">${escapeHtml(story.label)}</div>
+      <div class="story-panel-head">
+        <div class="section-label">${escapeHtml(story.label)}</div>
+        ${storyKindBadge(story)}
+      </div>
       <strong>Lead · ${escapeHtml(story.type)}</strong>
-      <div>${escapeHtml(story.reason)} · ${escapeHtml(relativeTime(story.changedAt || story.since))} ago</div>
-      <div>${changes}</div>
+      <div class="mono-muted" style="margin:2px 0 4px">${coreN} core${spillN ? ` · ${spillN} spillover` : ''} · ${escapeHtml(story.reason)} · ${escapeHtml(relativeTime(story.changedAt || story.since))} ago</div>
+      ${changes ? `<div>${changes}</div>` : ''}
       ${story.pending ? `<div>Watching · ${escapeHtml(story.pending)}</div>` : ''}
-      ${members.length > 1 ? `<div>Active developments · newest first</div>${timeline(members, act.id)}` : ''}
+      ${parentLead ? `<button type="button" class="story-rel-link" data-jump-sit="${escapeHtml(parentLead.id)}">↑ Parent Theater: ${escapeHtml(story.parentStoryLabel || parentLead.storyline?.label || 'Parent')}</button>` : ''}
+      ${childFronts.length ? `<div class="story-child-fronts">
+        <div class="story-subhead subhead-counter">Promoted Active Fronts (${childFronts.length})</div>
+        ${childFronts.map(c => `<button type="button" class="story-rel-link rel-counter" data-jump-sit="${escapeHtml(c.lead.id)}">⚔ ${escapeHtml(c.story.label)} (${c.story.count}) →</button>`).join('')}
+      </div>` : ''}
+      ${members.length > 1 ? timeline(members, act.id, { groupRoles: true }) : ''}
       <button type="button" class="link-action" id="storyForecasts">Linked forecasts</button>
     </section>`;
   }
-  viewMode.onchange = () => { renderSituationList(); };
+  viewMode.onchange = () => { renderSituationList(); renderPins(); };
 
   function renderSituationList() {
+    const mode = viewMode.value;
     const list = getFilteredActivities();
     const cards = groupCards(list);
-    document.getElementById('storyCount').textContent = `${cards.length} ${cards.length === 1 ? 'card' : 'cards'} · ${list.length} ${list.length === 1 ? 'incident' : 'incidents'}`;
+    const standalone = mode === 'story' ? list.filter(a => !a.storyline) : [];
+    const linkedCount = list.length - standalone.length;
+    const countEl = document.getElementById('storyCount');
+    if (mode === 'story') {
+      countEl.textContent = `${cards.length} ${cards.length === 1 ? 'storyline' : 'storylines'} · ${linkedCount} linked`;
+    } else if (mode === 'country') {
+      countEl.textContent = `${cards.length} ${cards.length === 1 ? 'country' : 'countries'} · ${list.length} ${list.length === 1 ? 'incident' : 'incidents'}`;
+    } else {
+      countEl.textContent = `${list.length} ${list.length === 1 ? 'incident' : 'incidents'}`;
+    }
+
     if (!list.length) {
       el.situationList.innerHTML = `
         <div class="empty-state">
@@ -561,9 +708,27 @@
       return;
     }
 
+    if (mode === 'story' && !cards.length && standalone.length) {
+      el.situationList.innerHTML = `
+        <div class="empty-state">
+          No multi-party storylines match the active filters.<br/>
+          <button type="button" id="viewStandaloneBtn" class="link-action" style="margin-top:8px">View ${standalone.length} matching standalone ${standalone.length === 1 ? 'incident' : 'incidents'} →</button>
+        </div>`;
+      return;
+    }
+
     const queueNote = state.evidenceTab === 'PENDING' ? 'Location unresolved. Awaiting more independent reporting.'
       : state.evidenceTab === 'WATCH' ? 'Location unresolved. Critical severity, multiple origins or agency reporting.' : '';
-    el.situationList.innerHTML = (queueNote ? `<div class="queue-note">${queueNote}</div>` : '') + cards.map(({ key, members, lead: act, label }) => {
+
+    const critStandalone = standalone.filter(a => (a.score || 0) >= 7.5);
+    const standaloneBanner = mode === 'story' && standalone.length
+      ? `<button type="button" id="viewStandaloneBtn" class="standalone-banner ${critStandalone.length ? 'has-crit' : ''}">
+          <span>${critStandalone.length ? `⚠ ${critStandalone.length} critical · ` : ''}+ ${standalone.length} standalone ${standalone.length === 1 ? 'incident' : 'incidents'} in Incidents</span>
+          <span>→</span>
+        </button>`
+      : '';
+
+    el.situationList.innerHTML = (queueNote ? `<div class="queue-note">${queueNote}</div>` : '') + standaloneBanner + cards.map(({ key, members, lead: act, label, topics, story }) => {
       const selected = members.some(a => a.id === state.selectedId);
       const many = members.length > 1;
       const color = sevColor(act.score);
@@ -582,9 +747,28 @@
           : '';
       const scoreText = act.score != null ? Number(act.score).toFixed(1) : '—';
       const briefText = act.brief || act.description || act.headline || '';
+      const coreN = story ? members.filter(m => !m.storyline?.memberRole || m.storyline.memberRole === 'core').length : 0;
+      const spillN = story ? members.length - coreN : 0;
+      const kindBadge = story ? storyKindBadge(story) : '';
+      const parentLine = story?.parentStoryLabel
+        ? `<div class="story-parent-note">Split from ${escapeHtml(story.parentStoryLabel)}</div>`
+        : '';
+      const metaExtra = mode === 'story' && story
+        ? `<span class="story-breakdown-pill">${coreN} core${spillN ? ` · ${spillN} spillover` : ''}</span>`
+        : mode === 'country' && topics && topics.length > 1
+          ? `<span class="story-breakdown-pill">${topics.length} distinct topics · ${members.length} reports</span>`
+          : mode === 'incident' && act.storyline
+            ? `<span class="story-link-tag" data-open-story="${escapeHtml(act.id)}">↗ ${escapeHtml(act.storyline.label)}</span>`
+            : '';
+
+      const childrenSummary = mode === 'story'
+        ? `${coreN} core${spillN ? ` · ${spillN} spillover` : ''} · ${members.length} developments`
+        : mode === 'country' && topics
+          ? `${topics.length} ${topics.length === 1 ? 'topic' : 'topics'} · ${members.length} developments`
+          : `${members.length} developments · newest first`;
 
       return `
-        <button type="button" role="listitem" class="sit-card ${selected ? 'selected' : ''} ${isDev ? 'developing' : ''}" data-sit="${escapeHtml(act.id)}" style="border-left-color:${selected || !isDev ? color : 'var(--border-strong)'}">
+        <button type="button" role="listitem" class="sit-card ${selected ? 'selected' : ''} ${isDev ? 'developing' : ''} ${story?.kind === 'counter-offensive' || story?.kind === 'retaliation' ? 'card-counter-front' : ''}" data-sit="${escapeHtml(act.id)}" style="border-left-color:${selected || !isDev ? color : 'var(--border-strong)'}">
           <div class="sit-top">
             <div class="sit-title-wrap">
               <span class="sev-pill" style="color:${color}">${scoreText}</span>
@@ -592,16 +776,17 @@
             </div>
             <span class="sit-age">${escapeHtml(relativeTime(act.newestEvidenceAt || act.lastChecked))}</span>
           </div>
-          <div class="sit-meta">${escapeHtml(act.type || 'Unclassified')}</div>
+          ${(kindBadge || parentLine) ? `<div class="story-badge-row">${kindBadge}${parentLine}</div>` : ''}
+          <div class="sit-meta"><span>${escapeHtml(act.type || 'Unclassified')}</span>${metaExtra}</div>
           <p class="sit-brief">${escapeHtml(briefText)}</p>
           <div class="sit-foot">
-            <span>${many ? (viewMode.value === 'story' && act.storyline?.leadId === act.id ? 'Lead · ' : 'Top visible · ') : ''}${verLabel}</span>
+            <span>${many ? (mode === 'story' && act.storyline?.leadId === act.id ? 'Lead · ' : 'Top visible · ') : ''}${verLabel}</span>
             ${momHtml}
           </div>
         </button>
         ${many ? `<details class="story-children" data-story="${escapeHtml(key)}" ${expanded.has(key) ? 'open' : ''}>
-          <summary>${members.length} developments · newest first</summary>
-          ${timeline(members, state.selectedId)}
+          <summary>${escapeHtml(childrenSummary)}</summary>
+          ${mode === 'country' && topics ? renderCountryTopics(topics, state.selectedId) : timeline(members, state.selectedId, { groupRoles: mode === 'story' })}
         </details>` : ''}
       `;
     }).join('');
@@ -626,6 +811,8 @@
     if (!mapReady) return;
     const pinned = getFilteredActivities().filter(a => Number.isFinite(a.lat) && Number.isFinite(a.lng));
     const sorted = [...pinned].sort((a, b) => (b.rankScore || 0) - (a.rankScore || 0));
+    const selectedAct = state.activities.find(a => a.id === state.selectedId);
+    const activeStoryId = selectedAct?.storyline?.id || null;
 
     // Greedy 18px screen-space clustering
     const clusters = [];
@@ -641,7 +828,7 @@
     let html = '';
     for (const c of clusters) {
       if (c.items.length === 1) {
-        html += buildPinSvg(c.items[0].act, c.sx, c.sy, false);
+        html += buildPinSvg(c.items[0].act, c.sx, c.sy, false, -Math.PI / 2, activeStoryId);
       } else if (state.spiderClusterKey === c.key) {
         // Wide Radial Spiderfy Fan-Out with outward-aligned clickable labels + explicit × hub
         const n = c.items.length;
@@ -652,7 +839,7 @@
           const fx = c.sx + Math.cos(angle) * radius;
           const fy = c.sy + Math.sin(angle) * radius;
           html += `<line x1="${cx}" y1="${cy}" x2="${fx.toFixed(1)}" y2="${fy.toFixed(1)}" stroke="#94a3b8" stroke-opacity="0.6" stroke-width="1.2" stroke-dasharray="2 2" />`;
-          html += buildPinSvg(entry.act, fx, fy, true, angle);
+          html += buildPinSvg(entry.act, fx, fy, true, angle, activeStoryId);
         });
         html += `<g data-spider-close="1" role="button" aria-label="Collapse cluster" style="cursor:pointer">
           <circle cx="${cx}" cy="${cy}" r="11" fill="#12171f" stroke="#64748b" stroke-width="1.3" />
@@ -662,12 +849,16 @@
         const maxScore = Math.max(...c.items.map(x => Number(x.act.score) || 0));
         const hasConfirmed = c.items.some(x => x.act.evidenceState === 'confirmed');
         const hasSel = c.items.some(x => x.act.id === state.selectedId);
+        const inActiveStory = activeStoryId && c.items.some(x => x.act.storyline?.id === activeStoryId);
+        const onlySpillover = inActiveStory && !c.items.some(x => x.act.storyline?.id === activeStoryId && (!x.act.storyline.memberRole || x.act.storyline.memberRole === 'core'));
+        const dimmed = activeStoryId && !inActiveStory;
         const color = sevColor(maxScore);
-        const shouldPulse = hasConfirmed && maxScore >= 7.5;
-        html += `<g class="map-cluster" data-cluster="${escapeHtml(c.key)}" role="button" aria-label="${c.items.length} co-located situations near ${escapeHtml(c.items[0].act.region || 'theater')}" style="cursor:pointer">
+        const shouldPulse = hasConfirmed && maxScore >= 7.5 && !dimmed;
+        html += `<g class="map-cluster" data-cluster="${escapeHtml(c.key)}" role="button" aria-label="${c.items.length} co-located situations near ${escapeHtml(c.items[0].act.region || 'theater')}" style="cursor:pointer${dimmed ? ';opacity:0.28' : ''}">
           <circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="15" fill="transparent" />
           ${shouldPulse ? `<circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="10.5" fill="none" stroke="${color}" stroke-width="1.3" class="pulse-ring" />` : ''}
-          ${hasSel ? `<circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="14" fill="none" stroke="#e6edf3" stroke-width="1.4" stroke-dasharray="3 2" />` : ''}
+          ${hasSel ? `<circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="14" fill="none" stroke="#e6edf3" stroke-width="1.4" stroke-dasharray="3 2" />`
+            : inActiveStory ? `<circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="13.5" fill="none" stroke="${onlySpillover ? '#f59e0b' : '#38bdf8'}" stroke-width="1.3" ${onlySpillover ? 'stroke-dasharray="2.5 2"' : ''} />` : ''}
           <circle cx="${c.sx.toFixed(1)}" cy="${c.sy.toFixed(1)}" r="10" fill="#12171f" stroke="${color}" stroke-width="2" />
           <text x="${c.sx.toFixed(1)}" y="${(c.sy + 3.8).toFixed(1)}" text-anchor="middle" font-size="11" font-family="JetBrains Mono, monospace" font-weight="700" fill="#e6edf3">${c.items.length > 9 ? '9+' : c.items.length}</text>
         </g>`;
@@ -678,12 +869,15 @@
     pinsG.node()._clusters = clusters;
   }
 
-  function buildPinSvg(act, x, y, showLabel, rayAngle = -Math.PI / 2) {
+  function buildPinSvg(act, x, y, showLabel, rayAngle = -Math.PI / 2, activeStoryId = null) {
     const color = sevColor(act.score);
     const isDev = act.evidenceState !== 'confirmed';
     const isSensor = act.confidence === 'authoritative';
     const selected = act.id === state.selectedId;
-    const shouldPulse = !isDev && ((act.score || 0) >= 7.5 || act.signalBreakdown?.isAnomalous);
+    const inActiveStory = activeStoryId && act.storyline?.id === activeStoryId;
+    const isSpilloverPin = inActiveStory && act.storyline?.memberRole && act.storyline.memberRole !== 'core';
+    const dimmed = activeStoryId && !inActiveStory;
+    const shouldPulse = !isDev && !dimmed && ((act.score || 0) >= 7.5 || act.signalBreakdown?.isAnomalous);
     const fx = x.toFixed(1), fy = y.toFixed(1);
 
     let shape;
@@ -714,10 +908,11 @@
       </g>`;
     }
 
-    return `<g data-pin="${escapeHtml(act.id)}" role="button" aria-label="${escapeHtml(act.region || act.name || 'Situation')} ${escapeHtml(act.type || '')}" style="cursor:pointer">
+    return `<g data-pin="${escapeHtml(act.id)}" role="button" aria-label="${escapeHtml(act.region || act.name || 'Situation')} ${escapeHtml(act.type || '')}" style="cursor:pointer${dimmed ? ';opacity:0.28' : ''}">
       <circle cx="${fx}" cy="${fy}" r="14" fill="transparent" />
       ${shouldPulse ? `<circle cx="${fx}" cy="${fy}" r="7.5" fill="none" stroke="${color}" stroke-width="1.4" class="pulse-ring" />` : ''}
-      ${selected ? `<circle cx="${fx}" cy="${fy}" r="10.5" fill="none" stroke="#e6edf3" stroke-width="1.5" stroke-dasharray="3 2" />` : ''}
+      ${selected ? `<circle cx="${fx}" cy="${fy}" r="10.5" fill="none" stroke="#e6edf3" stroke-width="1.5" stroke-dasharray="3 2" />`
+        : inActiveStory ? `<circle cx="${fx}" cy="${fy}" r="9.5" fill="none" stroke="${isSpilloverPin ? '#f59e0b' : '#38bdf8'}" stroke-width="1.35" ${isSpilloverPin ? 'stroke-dasharray="2.5 2"' : ''} />` : ''}
       ${shape}
       ${labelHtml}
     </g>`;
@@ -976,6 +1171,9 @@
     if (linked) linked.onclick = () => window.openStoryForecasts(act.storyline);
     for (const child of el.dossierView.querySelectorAll('.story-step')) {
       child.onclick = () => selectSituation(child.dataset.sit, { focusMap: true });
+    }
+    for (const jump of el.dossierView.querySelectorAll('[data-jump-sit]')) {
+      jump.onclick = () => selectSituation(jump.dataset.jumpSit, { focusMap: true });
     }
     bindReview(act);
     const centerBtn = document.getElementById('centerPinBtn');
@@ -1300,6 +1498,19 @@
       state.search = '';
       el.searchInput.value = '';
       renderAll();
+      return;
+    }
+    if (e.target.closest('#viewStandaloneBtn')) {
+      viewMode.value = 'incident';
+      renderSituationList();
+      renderPins();
+      return;
+    }
+    const openStory = e.target.closest('[data-open-story]');
+    if (openStory) {
+      e.stopPropagation();
+      viewMode.value = 'story';
+      selectSituation(openStory.getAttribute('data-open-story'), { focusMap: true });
       return;
     }
     const card = e.target.closest('[data-sit]');

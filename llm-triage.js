@@ -15,6 +15,7 @@ const { cleanEvent, prompt: eventPrompt } = require('./event-record');
 const { grounded } = require('./event-evidence');
 const { lookupCountry } = require('./countries-data');
 const { resolvePlace } = require('./geo-engine');
+const { canonicalizeIncidentKey } = require('./pipeline');
 
 const ALLOWED_CATEGORIES = new Set([
     'Armed Conflict',
@@ -58,7 +59,8 @@ function buildPrompt(batch) {
         '- "severity": continuous number from 1.0 to 10.0 (1 decimal place), or null if irrelevant. Anchors: 1.0-3.5 diplomatic/sanctions/localized protests; 4.0-6.5 active strikes/clashes/moderate disaster/refugee emergency; 7.0-8.5 lethal strikes with casualties/major offensive/declared emergency; 9.0-10.0 mass-casualty war/declared famine/catastrophic M7.5+ disaster',
         '- "locationName": string or null (specific city/town/province/strait where the event physically occurs, NOT where a diplomat is speaking)',
         '- "countryCode": 2-letter ISO alpha-2 code (e.g. "UA","PS","SD","IR","PK","NG") or null for international waters',
-        '- "incidentKey": short normalized lowercase slug "<ISO2-or-SEA>-<theater>-<topic>" grouping reports of the same incident (e.g. "pk-balochistan-mine-bombing", "xh-hormuz-jet-downed") or null',
+        '- "incidentKey": short normalized lowercase slug "<ISO2-or-SEA>-<theater>-<topic>" grouping reports of the same incident (sort bilateral/multilateral ISO-2 prefixes alphabetically, e.g. "ir-us-fordow-strikes", "pk-balochistan-mine-bombing", "xh-hormuz-jet-downed") or null',
+        '- "relations": optional object for interstate events: {"initiators":["ISO2"],"targets":["ISO2"],"posture":"offensive|coercive|defensive|diplomatic|spillover"} (only ISO-2 country codes grounded in the text; use "offensive" for kinetic strikes, "coercive" for embassy closures/expulsions/sanctions/retaliation, "defensive" for missile intercepts/airspace closures/evacuations, "diplomatic" for talks/warnings/advisories; null if purely domestic)',
         '- "highlights": array of up to 3 concise factual chips (e.g. ["9 killed", "Car bomb", "Reko Diq mine"])',
         '- "actors": array of up to 3 key actors/countries/groups involved',
         '- "summary": concise 1-sentence factual summary (max 160 chars)',
@@ -86,9 +88,20 @@ function validateEntry(entry) {
         ? entry.countryCode.trim().toUpperCase() : null;
     const locationName = typeof entry.locationName === 'string' && entry.locationName.trim()
         ? entry.locationName.trim().slice(0, 80) : null;
-    const incidentKey = typeof entry.incidentKey === 'string' && entry.incidentKey.trim()
-        ? entry.incidentKey.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64)
-        : null;
+    const incidentKey = canonicalizeIncidentKey(entry.incidentKey);
+    const ALLOWED_POSTURES = new Set(['offensive', 'coercive', 'defensive', 'diplomatic', 'spillover']);
+    let relations = null;
+    if (entry.relations && typeof entry.relations === 'object') {
+        const cleanCodes = arr => Array.isArray(arr)
+            ? [...new Set(arr.filter(x => typeof x === 'string' && /^[A-Z]{2}$/i.test(x.trim())).map(x => x.trim().toUpperCase()).filter(c => lookupCountry(c)))].sort()
+            : [];
+        const initiators = cleanCodes(entry.relations.initiators);
+        const targets = cleanCodes(entry.relations.targets);
+        const posture = ALLOWED_POSTURES.has(entry.relations.posture) ? entry.relations.posture : null;
+        if (posture && (initiators.length || targets.length)) {
+            relations = { initiators, targets, posture };
+        }
+    }
     const highlights = Array.isArray(entry.highlights)
         ? entry.highlights.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 50)).slice(0, 3)
         : [];
@@ -122,6 +135,7 @@ function validateEntry(entry) {
         lng: resolvedLng,
         precision: resolvedPrecision,
         incidentKey,
+        ...(relations ? { relations } : {}),
         highlights,
         actors,
         summary,

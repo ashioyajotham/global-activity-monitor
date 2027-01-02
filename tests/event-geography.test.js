@@ -53,3 +53,37 @@ test('a strike actor can link to a uniquely supported story without acquiring it
     assert.equal(unlocated.theater, null);
     assert.equal(normalizeArticle({title: 'Kenyan troops killed in Somali attack'}).location, null);
 });
+
+test('grammatical compound and attributive modifiers never pin foreign strikes onto domestic soil', () => {
+    const jalili = normalizeArticle({
+        title: "Iran's former nuclear negotiator Saeed Jalili and family killed in US-Israeli strike",
+    });
+    assert.equal(jalili.location?.country, 'IR');
+    assert.deepEqual([...jalili.participants].sort(), ['IL', 'IR', 'US']);
+
+    const irgc = normalizeArticle({
+        title: "IRGC launches 'first wave' of missiles and drones",
+        snippet: 'Missiles targeting US and Israeli positions across the region.',
+    });
+    assert.equal(irgc.location, null);
+
+    const cuba = normalizeArticle({
+        title: "Cuba says drones targeted in US strikes were for 'defensive' use",
+    });
+    assert.equal(cuba.location?.country, 'CU');
+
+    const genericJoint = normalizeArticle({
+        title: 'Damage reported after French-British airstrikes overnight',
+    });
+    assert.equal(genericJoint.location, null);
+
+    const qatarBase = normalizeArticle({
+        title: 'Iran strikes US base in Qatar',
+    });
+    assert.equal(qatarBase.location?.country, 'QA');
+
+    const caliStorm = normalizeArticle({
+        title: 'Winter storm triggers flooding in United States',
+    });
+    assert.equal(caliStorm.location?.country, 'US');
+});
