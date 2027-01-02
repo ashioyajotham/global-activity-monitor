@@ -126,10 +126,24 @@
   }
 
   // ── Application State ──────────────────────────────────────────────────────
+  const Notif = typeof Notifications !== 'undefined' ? Notifications : window.Notifications;
+  const BASE_TITLE = document.title || 'Global Activity Monitor — OSINT Watch Floor';
+  const alertCooldown = Notif.createCooldownTracker();
   const state = {
     activities: [],
     news: [],
     escalations: [],
+    localAlerts: Notif.loadLocalAlerts(),
+    notifPrefs: Notif.loadPrefs(),
+    watchlist: Notif.loadWatchlist(),
+    unseenAlertIds: new Set(),
+    bgUnreadCount: 0,
+    bgUnreadUrgent: false,
+    catchUp: null,
+    initialEscalationsHandled: false,
+    ackPendingClose: false,
+    prevActivityIndex: null,
+    pendingDeepLink: Notif.parseDeepLink(location.search),
     envelope: null,
     evidenceTab: 'ALL', // Default ALL per user preference
     incidentScope: 'all', // 'all' | 'standalone' | 'site' (used in Incidents view)
@@ -147,6 +161,7 @@
 
   // ── DOM References ─────────────────────────────────────────────────────────
   const el = {
+    appFavicon: document.getElementById('appFavicon'),
     workspace: document.getElementById('workspace'),
     statusBeacon: document.getElementById('statusBeacon'),
     topCounters: document.getElementById('topCounters'),
@@ -157,12 +172,20 @@
     telVersion: document.getElementById('telVersion'),
     telemetryBody: document.getElementById('telemetryBody'),
     alertBtn: document.getElementById('alertBtn'),
+    soundQuickBtn: document.getElementById('soundQuickBtn'),
     alertCount: document.getElementById('alertCount'),
     escalationTickerText: document.getElementById('escalationTickerText'),
     escalationToast: document.getElementById('escalationToast'),
     alertPopover: document.getElementById('alertPopover'),
     alertList: document.getElementById('alertList'),
+    markAllReadBtn: document.getElementById('markAllReadBtn'),
+    soundToggleBtn: document.getElementById('soundToggleBtn'),
+    testPingBtn: document.getElementById('testPingBtn'),
     notifToggleBtn: document.getElementById('notifToggleBtn'),
+    forecastPingBtn: document.getElementById('forecastPingBtn'),
+    alertScopeBar: document.getElementById('alertScopeBar'),
+    watchlistBar: document.getElementById('watchlistBar'),
+    catchUpBanner: document.getElementById('catchUpBanner'),
     utcClock: document.getElementById('utcClock'),
     incidentScopeBar: document.getElementById('incidentScopeBar'),
     evidenceTabs: document.getElementById('evidenceTabs'),
@@ -337,7 +360,7 @@
     });
   }
 
-  function selectSituation(id, { focusMap = false, openDrawer = true } = {}) {
+  function selectSituation(id, { focusMap = false, openDrawer = true, updateUrl = true } = {}) {
     const act = state.activities.find(a => a.id === id);
     if (!act) return;
     if (!visibleQueue().includes(act)) {
@@ -351,6 +374,11 @@
     }
     state.selectedId = act.id;
     state.rightTab = 'dossier';
+    if (updateUrl && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+      try {
+        history.replaceState(null, '', Notif.buildDeepLinkUrl(location.href, act.id));
+      } catch { /* ignore file:// or restricted origin */ }
+    }
     if (window.innerWidth <= 899) {
       setMobileTab('dossier');
     } else if (openDrawer && window.innerWidth <= 1279) {
@@ -437,33 +465,156 @@
       <dt>Situations</dt><dd>${state.activities.length} total</dd>
     `;
 
-    // Top-Center Escalation Ticker & Popover
-    el.alertCount.textContent = String(state.escalations.length);
-    el.alertBtn.classList.toggle('has-alerts', state.escalations.length > 0);
-    if (!state.escalations.length) {
-      el.escalationTickerText.textContent = 'No active escalations';
-      el.alertList.innerHTML = '<div class="empty-state">No confirmed severity escalations in the current window.</div>';
-    } else {
-      const latest = state.escalations[0];
-      const delta = latest.previousScore != null
-        ? `${latest.previousScore} → ${latest.score ?? '—'}/10`
-        : `${latest.score ?? '—'}/10`;
-      const age = relativeTime(latest.recordedAt || latest.at);
-      const agePart = age !== '—' ? ` · ${age}` : '';
-      el.escalationTickerText.textContent = `${latest.name || latest.title || 'Escalation'} · ${delta}${agePart}`;
-      el.alertList.innerHTML = state.escalations.slice(0, 15).map(al => {
-        const dStr = al.previousScore != null ? `${al.previousScore} → ${al.score ?? '—'} / 10` : `${al.score ?? '—'} / 10`;
-        const aStr = relativeTime(al.recordedAt || al.at);
-        return `
-        <button type="button" class="alert-item" data-alert-sit="${escapeHtml(al.situationId || '')}">
-          <div class="alert-item-top">
-            <span style="color:${sevColor(al.score)}">${escapeHtml(dStr)}</span>
-            <span class="mono-muted">${escapeHtml(aStr === '—' ? 'Confirmed' : aStr + ' ago')}</span>
-          </div>
-          <div class="alert-item-title">${escapeHtml(al.name || al.title || 'Escalation alert')}</div>
-        </button>`;
-      }).join('');
+    // Top-Center Escalation Ticker, Watchlist Chips, Catch-Up Digest & Popover
+    renderAlertCenter();
+  }
+
+  function getAllAlerts() {
+    return Notif.mergeAlerts(state.escalations, state.localAlerts).slice(0, 60);
+  }
+
+  function getVisibleAlerts() {
+    return getAllAlerts().filter(a => Notif.matchesPrefs(a, state.notifPrefs, state.watchlist));
+  }
+
+  function speakerSvgMarkup(on) {
+    return on
+      ? '<polygon points="2.5,6 5.5,6 9,3 9,13 5.5,10 2.5,10" fill="currentColor" stroke="none"/><path d="M11.3 5.3a3.6 3.6 0 0 1 0 5.4"/><path d="M13.3 3.4a6.2 6.2 0 0 1 0 9.2"/>'
+      : '<polygon points="2.5,6 5.5,6 9,3 9,13 5.5,10 2.5,10" fill="currentColor" stroke="none"/><line x1="11.2" y1="5.8" x2="14.5" y2="10.2"/><line x1="14.5" y1="5.8" x2="11.2" y2="10.2"/>';
+  }
+
+  function syncNotificationControls() {
+    const soundOn = state.notifPrefs.soundEnabled;
+    if (el.soundQuickBtn) {
+      el.soundQuickBtn.classList.toggle('armed', soundOn);
+      el.soundQuickBtn.setAttribute('aria-pressed', String(soundOn));
+      el.soundQuickBtn.title = soundOn
+        ? 'Watch-floor sound armed — click to mute'
+        : 'Watch-floor sound off — click to arm audio';
+      const svgEl = el.soundQuickBtn.querySelector('svg');
+      if (svgEl) svgEl.innerHTML = speakerSvgMarkup(soundOn);
     }
+    if (el.soundToggleBtn) {
+      el.soundToggleBtn.textContent = soundOn ? 'Sound: On' : 'Sound: Off';
+      el.soundToggleBtn.classList.toggle('active', soundOn);
+      el.soundToggleBtn.setAttribute('aria-pressed', String(soundOn));
+    }
+    if (el.forecastPingBtn) {
+      const fp = state.notifPrefs.forecastPings;
+      el.forecastPingBtn.classList.toggle('active', fp);
+      el.forecastPingBtn.setAttribute('aria-pressed', String(fp));
+    }
+    if (el.notifToggleBtn) {
+      if (typeof Notification === 'undefined') {
+        el.notifToggleBtn.classList.add('hidden');
+      } else {
+        el.notifToggleBtn.classList.remove('hidden');
+        const denied = Notification.permission === 'denied';
+        const desktopOn = state.notifPrefs.desktopEnabled && Notification.permission === 'granted';
+        el.notifToggleBtn.textContent = denied ? 'Desktop: Blocked' : desktopOn ? 'Desktop: On' : 'Desktop: Off';
+        el.notifToggleBtn.classList.toggle('active', desktopOn);
+        el.notifToggleBtn.setAttribute('aria-pressed', String(desktopOn));
+        el.notifToggleBtn.disabled = denied;
+      }
+    }
+    if (el.alertScopeBar) {
+      el.alertScopeBar.querySelectorAll('[data-alert-scope]').forEach(btn => {
+        const active = btn.getAttribute('data-alert-scope') === state.notifPrefs.scope;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      });
+    }
+    if (el.markAllReadBtn) {
+      el.markAllReadBtn.classList.toggle('hidden', state.unseenAlertIds.size === 0);
+    }
+  }
+
+  function renderAlertCenter() {
+    syncNotificationControls();
+    const visible = getVisibleAlerts();
+    const unseenVisible = visible.filter(a => state.unseenAlertIds.has(a.id));
+    const hasUrgentUnseen = unseenVisible.some(Notif.isUrgentAlert);
+    const badgeCount = unseenVisible.length > 0 ? unseenVisible.length : visible.length;
+
+    el.alertCount.textContent = String(badgeCount);
+    el.alertBtn.classList.toggle('has-alerts', visible.length > 0);
+    el.alertBtn.classList.toggle('has-unread', unseenVisible.length > 0);
+    el.alertBtn.classList.toggle('has-urgent', hasUrgentUnseen);
+
+    // Watchlist chip strip
+    if (el.watchlistBar) {
+      if (!state.watchlist.length) {
+        el.watchlistBar.innerHTML = '<div class="watchlist-hint">Watch any storyline or country (☆) for targeted alerts.</div>';
+      } else {
+        el.watchlistBar.innerHTML = `
+          <div class="watchlist-label">Watching (${state.watchlist.length})</div>
+          <div class="watchlist-chips">${state.watchlist.map(w => `
+            <span class="watch-chip">
+              <span>${w.kind === 'story' ? '◆' : '◎'} ${escapeHtml(w.label)}</span>
+              <button type="button" class="watch-chip-remove" data-unwatch-kind="${escapeHtml(w.kind)}" data-unwatch-key="${escapeHtml(w.kind === 'country' ? w.code : (w.key || w.id || ''))}" aria-label="Stop watching ${escapeHtml(w.label)}">×</button>
+            </span>`).join('')}</div>`;
+      }
+    }
+
+    // "While You Were Away" Catch-Up Banner
+    if (el.catchUpBanner) {
+      if (state.catchUp && state.catchUp.missed.length > 0 && state.unseenAlertIds.size > 0) {
+        const c = state.catchUp;
+        el.catchUpBanner.classList.remove('hidden');
+        el.catchUpBanner.innerHTML = `<span>While you were away (${escapeHtml(c.awayLabel)})</span><strong>${c.missed.length} new${c.urgentCount ? ` · ${c.urgentCount} critical` : ''}</strong>`;
+      } else {
+        el.catchUpBanner.classList.add('hidden');
+        el.catchUpBanner.innerHTML = '';
+      }
+    }
+
+    if (!visible.length) {
+      const emptyMsg = state.notifPrefs.scope === 'watched'
+        ? (state.watchlist.length ? 'No alerts yet for your watched storylines or countries.' : 'Watch a storyline or country (☆) to see targeted alerts here.')
+        : state.notifPrefs.scope === 'critical'
+          ? 'No critical (≥7.5) alerts or promoted fronts in the current window.'
+          : 'No watch-floor alerts in the current window.';
+      el.escalationTickerText.textContent = state.notifPrefs.scope === 'watched'
+        ? 'No watched alerts'
+        : state.notifPrefs.scope === 'critical'
+          ? 'No critical alerts'
+          : 'No active alerts';
+      el.alertList.innerHTML = `<div class="empty-state">${emptyMsg}</div>`;
+      return;
+    }
+
+    const latest = unseenVisible[0] || visible[0];
+    const delta = Notif.formatAlertDelta(latest);
+    const age = relativeTime(Notif.alertTime(latest));
+    const agePart = age !== '—' ? ` · ${age}` : '';
+    const leadTitle = latest.eventTitle || latest.name || latest.title || 'Alert';
+    const prefix = unseenVisible.length > 0 ? `${unseenVisible.length} new · ` : '';
+    el.escalationTickerText.textContent = `${prefix}${leadTitle} · ${delta}${agePart}`;
+
+    el.alertList.innerHTML = visible.slice(0, 20).map(al => {
+      const meta = Notif.describeAlertKind(al);
+      const dStr = Notif.formatAlertDelta(al);
+      const aStr = relativeTime(Notif.alertTime(al));
+      const isNew = state.unseenAlertIds.has(al.id);
+      const watchedHit = al.kind !== 'watched' && Notif.findWatchMatchForAlert(al, state.watchlist);
+      const subParts = [];
+      if (al.parentStoryLabel) subParts.push(`Split from ${al.parentStoryLabel}`);
+      else if (al.storylineLabel && al.storylineLabel !== al.eventTitle) subParts.push(al.storylineLabel);
+      if (al.type) subParts.push(al.type);
+      return `
+        <button type="button" class="alert-item ${meta.cssClass} ${isNew ? 'is-new' : ''}" data-alert-sit="${escapeHtml(al.situationId || '')}" data-alert-kind="${escapeHtml(al.kind || 'escalation')}">
+          <div class="alert-item-top">
+            <span class="alert-kind-pill ${meta.cssClass}">${escapeHtml(meta.badge)}</span>
+            <span class="alert-item-right">
+              ${isNew ? '<span class="alert-new-pill">NEW</span>' : ''}
+              <span style="color:${sevColor(al.score)}">${escapeHtml(dStr)}</span>
+              <span class="mono-muted">${escapeHtml(aStr === '—' ? 'Confirmed' : aStr + ' ago')}</span>
+            </span>
+          </div>
+          <div class="alert-item-title">${escapeHtml(al.eventTitle || al.name || 'Situation alert')}</div>
+          ${(subParts.length || watchedHit) ? `<div class="alert-item-sub">${watchedHit ? '<span class="alert-watched-tag">WATCHED</span>' : ''}${escapeHtml(subParts.join(' · '))}</div>` : ''}
+        </button>`;
+    }).join('');
   }
 
   // ── Rendering: Zone 2 (Left Situation Feed) ────────────────────────────────
@@ -735,10 +886,14 @@
         childFronts.push({ story: a.storyline, lead });
       }
     }
+    const storyWatched = typeof Notif !== 'undefined' && Notif.isWatched(state.watchlist, { kind: 'story', id: story.id, key: story.key });
     return `<section class="story-panel">
       <div class="story-panel-head">
         <div class="section-label">${escapeHtml(story.label)}</div>
-        ${storyKindBadge(story)}
+        <div class="story-panel-actions">
+          ${storyKindBadge(story)}
+          <button type="button" class="watch-btn ${storyWatched ? 'watched' : ''}" data-watch-kind="story" data-watch-id="${escapeHtml(story.id || '')}" data-watch-key="${escapeHtml(story.key || '')}" data-watch-label="${escapeHtml(story.label || '')}" aria-pressed="${storyWatched}" title="${storyWatched ? 'Watching storyline — click to unwatch' : 'Watch storyline for alerts'}">${storyWatched ? '★ Watching' : '☆ Watch'}</button>
+        </div>
       </div>
       <strong>Lead · ${escapeHtml(story.type)}</strong>
       <div class="mono-muted" style="margin:2px 0 4px">${coreN} core${spillN ? ` · ${spillN} spillover` : ''}${hiddenUnpinned ? ` (${hiddenUnpinned} unpinned)` : ''} · ${escapeHtml(story.reason)} · ${escapeHtml(relativeTime(story.changedAt || story.since))} ago</div>
@@ -873,6 +1028,15 @@
           ? `${topics.length} ${topics.length === 1 ? 'topic' : 'topics'} · ${members.length} developments`
           : `${members.length} developments · newest first`;
 
+      let watchToggleHtml = '';
+      if (mode === 'story' && story) {
+        const watched = typeof Notif !== 'undefined' && Notif.isWatched(state.watchlist, { kind: 'story', id: story.id, key: story.key });
+        watchToggleHtml = `<span class="watch-toggle ${watched ? 'watched' : ''}" role="button" tabindex="0" aria-pressed="${watched}" data-watch-kind="story" data-watch-id="${escapeHtml(story.id || '')}" data-watch-key="${escapeHtml(story.key || '')}" data-watch-label="${escapeHtml(story.label || displayTitle)}" title="${watched ? 'Watching storyline — click to unwatch' : 'Watch storyline for alerts'}">${watched ? '★' : '☆'}</span>`;
+      } else if (mode === 'country' && act.theater?.code) {
+        const watched = typeof Notif !== 'undefined' && Notif.isWatched(state.watchlist, { kind: 'country', code: act.theater.code });
+        watchToggleHtml = `<span class="watch-toggle ${watched ? 'watched' : ''}" role="button" tabindex="0" aria-pressed="${watched}" data-watch-kind="country" data-watch-code="${escapeHtml(act.theater.code)}" data-watch-label="${escapeHtml(act.theater.name || displayTitle)}" title="${watched ? 'Watching country — click to unwatch' : 'Watch country for alerts'}">${watched ? '★' : '☆'}</span>`;
+      }
+
       return `
         <button type="button" role="listitem" class="sit-card ${selected ? 'selected' : ''} ${isDev ? 'developing' : ''} ${story?.kind === 'counter-offensive' || story?.kind === 'retaliation' ? 'card-counter-front' : ''}" data-sit="${escapeHtml(act.id)}" style="border-left-color:${selected || !isDev ? color : 'var(--border-strong)'}">
           <div class="sit-top ${isIncidentMode ? 'is-event' : ''}">
@@ -880,7 +1044,10 @@
               <span class="sev-pill" style="color:${color}">${scoreText}</span>
               <span class="sit-region ${isIncidentMode ? 'is-event-title' : ''}">${escapeHtml(displayTitle)}</span>
             </div>
-            <span class="sit-age">${escapeHtml(relativeTime(act.newestEvidenceAt || act.lastChecked))}</span>
+            <span class="sit-top-right">
+              ${watchToggleHtml}
+              <span class="sit-age">${escapeHtml(relativeTime(act.newestEvidenceAt || act.lastChecked))}</span>
+            </span>
           </div>
           ${(kindBadge || parentLine) ? `<div class="story-badge-row">${kindBadge}${parentLine}</div>` : ''}
           <div class="sit-meta">
@@ -1221,6 +1388,8 @@
     const driver = articles.find(a => a.id === act.scoreBasis?.id);
 
     const dossierGeo = formatGeoBadge(act);
+    const countryCode = act.theater?.code || null;
+    const countryWatched = countryCode ? Notif.isWatched(state.watchlist, { kind: 'country', code: countryCode }) : false;
     el.dossierView.innerHTML = `
       <div class="dossier-pad">
         <div>
@@ -1233,7 +1402,11 @@
           </div>
           <div class="dossier-geo-row">
             <span class="geo-tag ${dossierGeo.isSite ? 'is-site' : ''}">${escapeHtml(dossierGeo.text)}</span>
-            ${hasCoords ? '<button type="button" id="centerPinBtn" class="link-action">Center pin ⌖</button>' : ''}
+            <div class="dossier-actions-inline">
+              ${countryCode ? `<button type="button" class="watch-btn ${countryWatched ? 'watched' : ''}" data-watch-kind="country" data-watch-code="${escapeHtml(countryCode)}" data-watch-label="${escapeHtml(act.theater?.name || countryCode)}" aria-pressed="${countryWatched}" title="${countryWatched ? 'Watching country — click to unwatch' : 'Watch country for alerts'}">${countryWatched ? '★ Watching' : '☆ Watch ' + escapeHtml(countryCode)}</button>` : ''}
+              <button type="button" id="copySitLinkBtn" class="link-action" title="Copy shareable link to this situation">Copy link</button>
+              ${hasCoords ? '<button type="button" id="centerPinBtn" class="link-action">Center pin ⌖</button>' : ''}
+            </div>
           </div>
           <div class="badge-row" style="margin-top:8px">
             <span class="pill-badge" style="color:${color};border-color:${color}">${act.score != null ? Number(act.score).toFixed(1) : '—'} / 10</span>
@@ -1299,6 +1472,36 @@
     }
     for (const jump of el.dossierView.querySelectorAll('[data-jump-sit]')) {
       jump.onclick = () => selectSituation(jump.dataset.jumpSit, { focusMap: true });
+    }
+    for (const wBtn of el.dossierView.querySelectorAll('[data-watch-kind]')) {
+      wBtn.onclick = () => handleWatchElement(wBtn);
+    }
+    const copyLinkBtn = document.getElementById('copySitLinkBtn');
+    if (copyLinkBtn) {
+      copyLinkBtn.onclick = async () => {
+        const href = Notif.buildDeepLinkUrl(location.href, act.id);
+        let copied = false;
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(href);
+            copied = true;
+          }
+        } catch { /* fallback below */ }
+        if (!copied) {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = href;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            copied = document.execCommand('copy');
+            ta.remove();
+          } catch { copied = false; }
+        }
+        copyLinkBtn.textContent = copied ? 'Copied ✓' : 'Link ready';
+        setTimeout(() => { if (copyLinkBtn.isConnected) copyLinkBtn.textContent = 'Copy link'; }, 1800);
+      };
     }
     bindReview(act);
     const centerBtn = document.getElementById('centerPinBtn');
@@ -1432,12 +1635,44 @@
     }
     state.envelope = data;
     const prior = state.activities.find(a => a.id === state.selectedId)?.storyline;
+    const hadBaseline = state.prevActivityIndex instanceof Map && state.prevActivityIndex.size > 0;
+    const watchedHits = hadBaseline && state.watchlist.length > 0
+      ? Notif.diffWatchedActivities(state.prevActivityIndex, data.activities, state.watchlist, data.lastFetch || new Date().toISOString())
+      : [];
+    if (data.activities.length > 0) {
+      state.prevActivityIndex = Notif.snapshotActivityIndex(data.activities);
+    }
     state.activities = data.activities;
     window.observeForecasts?.(data.activities);
     if (state.selectedId && !state.activities.some(a => a.id === state.selectedId)) {
       state.selectedId = (prior && state.activities.find(a => a.storyline?.id === prior.id && a.id === a.storyline.leadId)?.id) || null;
     }
     renderAll();
+    if (watchedHits.length) dispatchIncomingAlerts(watchedHits, { isLocal: true });
+    resolvePendingDeepLink({ fromSnapshot });
+  }
+
+  function resolvePendingDeepLink({ fromSnapshot = false } = {}) {
+    const link = state.pendingDeepLink;
+    if (!link || (!link.sitId && !link.storyId) || !state.activities.length) return;
+    let target = null;
+    if (link.sitId) {
+      target = state.activities.find(a => a.id === link.sitId) || null;
+    } else if (link.storyId) {
+      target = state.activities.find(a => a.storyline?.id === link.storyId && a.id === a.storyline.leadId)
+        || state.activities.find(a => a.storyline?.id === link.storyId)
+        || null;
+      if (target) viewMode.value = 'story';
+    }
+    if (target) {
+      state.pendingDeepLink = null;
+      selectSituation(target.id, { focusMap: true, updateUrl: false });
+      return;
+    }
+    // If we are only looking at a fallback snapshot while a live backend is configured, wait for live hydration.
+    if (fromSnapshot && CONFIGURED_API) return;
+    state.pendingDeepLink = null;
+    showInfoToast('Linked situation is no longer active in the 48h window.');
   }
 
   function applyNewsPayload(items) {
@@ -1491,7 +1726,10 @@
       }),
       fetchWithFallback('/api/escalations', snapshot).then(({ data }) => {
         if (Array.isArray(data?.escalations) && state.escalations === escalations) {
-          state.escalations = data.escalations;
+          state.escalations = typeof Notif !== 'undefined'
+            ? Notif.mergeAlerts(data.escalations).slice(0, 50)
+            : data.escalations;
+          if (typeof handleInitialCatchUp === 'function') handleInitialCatchUp();
           renderTopBar();
         }
       }),
@@ -1524,10 +1762,7 @@
         } else if (msg.type === 'news_update') {
           applyNewsPayload(msg.items || msg.news || []);
         } else if (msg.type === 'escalation' && Array.isArray(msg.escalations)) {
-          state.escalations = [...msg.escalations, ...state.escalations].slice(0, 50);
-          renderTopBar();
-          if (msg.escalations[0]) showEscalationToast(msg.escalations[0]);
-          notifyEscalations(msg.escalations);
+          dispatchIncomingAlerts(msg.escalations, { isLocal: false });
         }
       } catch { /* ignore malformed ws frame */ }
     };
@@ -1553,38 +1788,235 @@
     }
   }
 
-  // ── Browser Notifications (Opt-In) ─────────────────────────────────────────
-  function updateNotifButton() {
-    if (typeof Notification === 'undefined') {
-      el.notifToggleBtn.classList.add('hidden');
+  // ── Watch-Floor Notification Engine (Sound, Tab Badge, Watchlist, Digest) ──
+  function updateTabAttention() {
+    document.title = Notif.formatTabTitle(BASE_TITLE, state.bgUnreadCount);
+    if (el.appFavicon) {
+      el.appFavicon.href = Notif.buildFaviconDataUri({
+        unreadCount: state.bgUnreadCount,
+        urgent: state.bgUnreadUrgent,
+      });
+    }
+  }
+
+  function clearTabAttention() {
+    if (state.bgUnreadCount === 0 && !state.bgUnreadUrgent) return;
+    state.bgUnreadCount = 0;
+    state.bgUnreadUrgent = false;
+    updateTabAttention();
+  }
+
+  function markAlertsRead({ clearUnseenNow = true } = {}) {
+    Notif.saveLastSeenAt(new Date().toISOString());
+    clearTabAttention();
+    if (clearUnseenNow) {
+      state.unseenAlertIds.clear();
+      state.catchUp = null;
+      state.ackPendingClose = false;
+      renderAlertCenter();
+    }
+  }
+
+  function flushPendingPopoverAck() {
+    if (!state.ackPendingClose) return;
+    state.unseenAlertIds.clear();
+    state.catchUp = null;
+    state.ackPendingClose = false;
+    renderAlertCenter();
+  }
+
+  function handleInitialCatchUp() {
+    if (state.initialEscalationsHandled) return;
+    state.initialEscalationsHandled = true;
+    const nowIso = new Date().toISOString();
+    const lastSeen = Notif.loadLastSeenAt();
+    const cu = Notif.computeCatchUp(getAllAlerts(), lastSeen, nowIso);
+    if (cu.firstVisit) {
+      Notif.saveLastSeenAt(nowIso);
       return;
     }
-    el.notifToggleBtn.textContent = Notification.permission === 'granted' ? 'Alerts On' : 'Enable Alerts';
+    if (cu.missed.length > 0) {
+      state.catchUp = cu;
+      for (const id of cu.unseenIds) state.unseenAlertIds.add(id);
+      if (cu.urgentCount > 0) {
+        showCatchUpToast(cu);
+      }
+    } else {
+      Notif.saveLastSeenAt(nowIso);
+    }
+  }
+
+  function handleWatchElement(node) {
+    if (!node) return;
+    const kind = node.getAttribute('data-watch-kind');
+    const item = kind === 'country'
+      ? { kind: 'country', code: node.getAttribute('data-watch-code'), label: node.getAttribute('data-watch-label') }
+      : {
+          kind: 'story',
+          storyId: node.getAttribute('data-watch-id'),
+          storyKey: node.getAttribute('data-watch-key'),
+          label: node.getAttribute('data-watch-label'),
+        };
+    const res = Notif.toggleWatch(state.watchlist, item);
+    state.watchlist = Notif.saveWatchlist(res.list);
+    renderAlertCenter();
+    renderSituationList();
+    renderDossier();
+  }
+
+  function toggleSoundPreference() {
+    const turningOn = !state.notifPrefs.soundEnabled;
+    state.notifPrefs = Notif.savePrefs({ ...state.notifPrefs, soundEnabled: turningOn });
+    if (turningOn) {
+      Notif.unlockAudio();
+      Notif.playPing('soft', { force: true });
+    }
+    syncNotificationControls();
   }
 
   let toastTimer = null;
-  function showEscalationToast(alert) {
-    if (!el.escalationToast || !alert) return;
-    const color = sevColor(alert.score);
+  function showInfoToast(message) {
+    if (!el.escalationToast || !message) return;
+    el.escalationToast.className = 'escalation-toast toast-info';
+    el.escalationToast.dataset.sitId = '';
+    el.escalationToast.dataset.toastAction = '';
     el.escalationToast.innerHTML = `
-      <span style="color:${color};font-weight:700">▲ ESCALATION</span>
-      <span>${escapeHtml(alert.name || alert.title || 'Situation escalated')} (${escapeHtml(alert.previousScore ?? '—')} → ${escapeHtml(alert.score ?? '—')}/10)</span>
+      <span style="color:var(--snap);font-weight:700">NOTICE</span>
+      <span>${escapeHtml(message)}</span>
       <button type="button" class="toast-dismiss" aria-label="Dismiss notification">✕</button>
     `;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.escalationToast.classList.add('hidden'), 6000);
+  }
+
+  function showCatchUpToast(cu) {
+    if (!el.escalationToast || !cu?.missed?.length) return;
+    el.escalationToast.className = 'escalation-toast toast-critical';
+    el.escalationToast.dataset.sitId = '';
+    el.escalationToast.dataset.toastAction = 'open-alerts';
+    el.escalationToast.innerHTML = `
+      <span style="color:var(--crit);font-weight:700">▲ CATCH-UP (${escapeHtml(cu.awayLabel)})</span>
+      <span>${cu.missed.length} new alert${cu.missed.length === 1 ? '' : 's'}${cu.urgentCount ? ` (${cu.urgentCount} critical)` : ''} — click to review</span>
+      <button type="button" class="toast-dismiss" aria-label="Dismiss notification">✕</button>
+    `;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.escalationToast.classList.add('hidden'), 10000);
+  }
+
+  function showEscalationToast(alert, { extraCount = 0 } = {}) {
+    if (!el.escalationToast || !alert) return;
+    const meta = Notif.describeAlertKind(alert);
+    const color = alert.kind === 'watched' || alert.kind === 'forecast' ? 'var(--snap)' : sevColor(alert.score);
+    const delta = Notif.formatAlertDelta(alert);
+    const title = alert.eventTitle || alert.name || alert.title || 'Situation alert';
+    const extra = extraCount > 0 ? ` (+${extraCount} more)` : '';
+    el.escalationToast.className = `escalation-toast ${meta.toastClass}`;
     el.escalationToast.dataset.sitId = alert.situationId || '';
-    el.escalationToast.classList.remove('hidden');
+    el.escalationToast.dataset.toastAction = alert.kind === 'forecast' ? 'open-forecast' : '';
+    el.escalationToast.innerHTML = `
+      <span style="color:${color};font-weight:700">${escapeHtml(meta.prefix)}</span>
+      <span>${escapeHtml(title)} (${escapeHtml(delta)})${escapeHtml(extra)}</span>
+      <button type="button" class="toast-dismiss" aria-label="Dismiss notification">✕</button>
+    `;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.escalationToast.classList.add('hidden'), 9000);
   }
 
-  function notifyEscalations(list) {
+  function notifyDesktop(list) {
+    if (!state.notifPrefs.desktopEnabled) return;
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    if (!document.hidden && document.hasFocus()) return;
     for (const a of list.slice(0, 2)) {
-      new Notification(`Escalation: ${a.name || 'Global Activity'}`, {
-        body: `Severity ${a.previousScore ?? '—'} → ${a.score ?? '—'}/10`,
-      });
+      const meta = Notif.describeAlertKind(a);
+      const delta = Notif.formatAlertDelta(a);
+      try {
+        const n = new Notification(`${meta.prefix}: ${a.eventTitle || a.name || 'Global Activity'}`, {
+          body: `${a.type ? a.type + ' · ' : ''}${delta}`,
+          tag: a.id,
+        });
+        n.onclick = () => {
+          try { window.focus(); } catch { /* ignore */ }
+          if (a.kind === 'forecast') {
+            document.getElementById('forecastBtn')?.click();
+          } else if (a.situationId) {
+            selectSituation(a.situationId, { focusMap: true });
+          }
+          try { n.close(); } catch { /* ignore */ }
+        };
+      } catch { /* ignore notification errors */ }
     }
   }
+
+  function dispatchIncomingAlerts(rawList, { isLocal = false } = {}) {
+    if (!Array.isArray(rawList) || !rawList.length) return;
+    const existingIds = new Set(getAllAlerts().map(a => a.id));
+    const normalized = rawList.map(Notif.normalizeAlert).filter(Boolean);
+    const genuinelyNew = [];
+    const seenBatch = new Set();
+    for (const a of normalized) {
+      if (existingIds.has(a.id) || seenBatch.has(a.id)) continue;
+      seenBatch.add(a.id);
+      genuinelyNew.push(a);
+    }
+
+    if (isLocal) {
+      state.localAlerts = Notif.saveLocalAlerts([...normalized, ...state.localAlerts]);
+    } else {
+      state.escalations = Notif.mergeAlerts(normalized, state.escalations).slice(0, 50);
+    }
+
+    if (!genuinelyNew.length) {
+      renderAlertCenter();
+      return;
+    }
+
+    const matching = genuinelyNew.filter(a => Notif.matchesPrefs(a, state.notifPrefs, state.watchlist));
+    if (!matching.length) {
+      renderAlertCenter();
+      return;
+    }
+
+    for (const a of matching) state.unseenAlertIds.add(a.id);
+
+    const urgent = matching.some(Notif.isUrgentAlert);
+    const tier = urgent ? 'urgent' : 'soft';
+    if (document.hidden) {
+      state.bgUnreadCount += matching.length;
+      state.bgUnreadUrgent = state.bgUnreadUrgent || urgent;
+      updateTabAttention();
+    }
+
+    if (state.notifPrefs.soundEnabled && alertCooldown.shouldPing(tier)) {
+      Notif.playPing(tier, { enabled: true });
+    }
+
+    const ordered = [...matching].sort((a, b) =>
+      Number(Notif.isUrgentAlert(b)) - Number(Notif.isUrgentAlert(a))
+      || (Number(b.score) || 0) - (Number(a.score) || 0)
+    );
+    showEscalationToast(ordered[0], { extraCount: ordered.length - 1 });
+    notifyDesktop(ordered);
+    renderAlertCenter();
+  }
+
+  window.GAMNotify = {
+    onForecastSignal({ count = 1, question = '' } = {}) {
+      if (!state.notifPrefs.forecastPings) return;
+      const nowIso = new Date().toISOString();
+      const alert = Notif.normalizeAlert({
+        id: `forecast:${Date.now()}:${count}`,
+        kind: 'forecast',
+        localOnly: true,
+        count,
+        name: question || 'Tracked Ask GAM question updated',
+        eventTitle: question || 'Tracked Ask GAM question matched new reporting',
+        type: 'Ask GAM',
+        recordedAt: nowIso,
+        time: nowIso,
+      });
+      dispatchIncomingAlerts([alert], { isLocal: true });
+    },
+  };
 
   // ── Event Wiring ───────────────────────────────────────────────────────────
   el.topCounters.addEventListener('click', e => {
@@ -1649,6 +2081,12 @@
       renderPins();
       return;
     }
+    const watchBtn = e.target.closest('[data-watch-kind]');
+    if (watchBtn) {
+      e.stopPropagation();
+      handleWatchElement(watchBtn);
+      return;
+    }
     const openStory = e.target.closest('[data-open-story]');
     if (openStory) {
       e.stopPropagation();
@@ -1662,6 +2100,13 @@
 
   el.situationList.addEventListener('keydown', e => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
+    const watchBtn = e.target.closest('[data-watch-kind]');
+    if (watchBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      handleWatchElement(watchBtn);
+      return;
+    }
     const openStory = e.target.closest('[data-open-story]');
     if (!openStory) return;
     e.preventDefault();
@@ -1718,8 +2163,23 @@
         el.escalationToast.classList.add('hidden');
         return;
       }
+      const action = el.escalationToast.dataset.toastAction;
       const sid = el.escalationToast.dataset.sitId;
       el.escalationToast.classList.add('hidden');
+      if (action === 'open-alerts') {
+        el.telemetryPopover.classList.add('hidden');
+        el.alertPopover.classList.remove('hidden');
+        el.alertBtn.setAttribute('aria-expanded', 'true');
+        if (state.unseenAlertIds.size > 0) {
+          markAlertsRead({ clearUnseenNow: false });
+          state.ackPendingClose = true;
+        }
+        return;
+      }
+      if (action === 'open-forecast') {
+        document.getElementById('forecastBtn')?.click();
+        return;
+      }
       if (sid) selectSituation(sid, { focusMap: true });
     });
   }
@@ -1779,34 +2239,111 @@
     if (btn) setMobileTab(btn.getAttribute('data-mtab'));
   });
 
-  // Popovers
+  // Popovers & Alert Center Controls
   el.telemetryBtn.addEventListener('click', e => {
     e.stopPropagation();
-    el.alertPopover.classList.add('hidden');
-    const open = el.telemetryPopover.classList.toggle('hidden');
-    el.telemetryBtn.setAttribute('aria-expanded', String(!open));
+    if (!el.alertPopover.classList.contains('hidden')) {
+      el.alertPopover.classList.add('hidden');
+      el.alertBtn.setAttribute('aria-expanded', 'false');
+      flushPendingPopoverAck();
+    }
+    const hidden = el.telemetryPopover.classList.toggle('hidden');
+    el.telemetryBtn.setAttribute('aria-expanded', String(!hidden));
   });
   el.alertBtn.addEventListener('click', e => {
     e.stopPropagation();
     el.telemetryPopover.classList.add('hidden');
-    const open = el.alertPopover.classList.toggle('hidden');
-    el.alertBtn.setAttribute('aria-expanded', String(!open));
+    el.telemetryBtn.setAttribute('aria-expanded', 'false');
+    const hidden = el.alertPopover.classList.toggle('hidden');
+    el.alertBtn.setAttribute('aria-expanded', String(!hidden));
+    if (!hidden) {
+      if (state.unseenAlertIds.size > 0) {
+        markAlertsRead({ clearUnseenNow: false });
+        state.ackPendingClose = true;
+      }
+    } else {
+      flushPendingPopoverAck();
+    }
+  });
+  el.soundQuickBtn?.addEventListener('click', e => {
+    e.stopPropagation();
+    toggleSoundPreference();
+  });
+  el.soundToggleBtn?.addEventListener('click', () => toggleSoundPreference());
+  el.testPingBtn?.addEventListener('click', () => {
+    Notif.unlockAudio();
+    Notif.playPing('urgent', { force: true });
+  });
+  el.forecastPingBtn?.addEventListener('click', () => {
+    state.notifPrefs = Notif.savePrefs({ ...state.notifPrefs, forecastPings: !state.notifPrefs.forecastPings });
+    syncNotificationControls();
+  });
+  el.markAllReadBtn?.addEventListener('click', () => markAlertsRead({ clearUnseenNow: true }));
+  el.alertScopeBar?.addEventListener('click', e => {
+    const btn = e.target.closest('[data-alert-scope]');
+    if (!btn) return;
+    state.notifPrefs = Notif.savePrefs({ ...state.notifPrefs, scope: btn.getAttribute('data-alert-scope') });
+    renderAlertCenter();
+  });
+  el.watchlistBar?.addEventListener('click', e => {
+    const btn = e.target.closest('[data-unwatch-kind]');
+    if (!btn) return;
+    e.stopPropagation();
+    const kind = btn.getAttribute('data-unwatch-kind');
+    const key = btn.getAttribute('data-unwatch-key');
+    const item = kind === 'country' ? { kind: 'country', code: key } : { kind: 'story', storyKey: key, storyId: key };
+    const res = Notif.toggleWatch(state.watchlist, item);
+    state.watchlist = Notif.saveWatchlist(res.list);
+    renderAlertCenter();
+    renderSituationList();
+    renderDossier();
   });
   el.alertList.addEventListener('click', e => {
     const item = e.target.closest('[data-alert-sit]');
     if (!item) return;
     el.alertPopover.classList.add('hidden');
+    el.alertBtn.setAttribute('aria-expanded', 'false');
+    flushPendingPopoverAck();
+    const kind = item.getAttribute('data-alert-kind');
     const sid = item.getAttribute('data-alert-sit');
-    if (sid) selectSituation(sid, { focusMap: true });
+    if (kind === 'forecast') {
+      document.getElementById('forecastBtn')?.click();
+    } else if (sid) {
+      selectSituation(sid, { focusMap: true });
+    }
   });
   el.notifToggleBtn.addEventListener('click', async () => {
     if (typeof Notification === 'undefined') return;
-    await Notification.requestPermission();
-    updateNotifButton();
+    if (state.notifPrefs.desktopEnabled && Notification.permission === 'granted') {
+      state.notifPrefs = Notif.savePrefs({ ...state.notifPrefs, desktopEnabled: false });
+      syncNotificationControls();
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm !== 'granted') perm = await Notification.requestPermission();
+    state.notifPrefs = Notif.savePrefs({ ...state.notifPrefs, desktopEnabled: perm === 'granted' });
+    syncNotificationControls();
   });
   document.addEventListener('click', e => {
-    if (!e.target.closest('#telemetryPopover,#telemetryBtn')) el.telemetryPopover.classList.add('hidden');
-    if (!e.target.closest('#alertPopover,#alertBtn')) el.alertPopover.classList.add('hidden');
+    if (!e.target.closest('#telemetryPopover,#telemetryBtn')) {
+      el.telemetryPopover.classList.add('hidden');
+      el.telemetryBtn.setAttribute('aria-expanded', 'false');
+    }
+    if (!e.target.closest('#alertPopover,#alertBtn,#soundQuickBtn')) {
+      if (!el.alertPopover.classList.contains('hidden')) {
+        el.alertPopover.classList.add('hidden');
+        el.alertBtn.setAttribute('aria-expanded', 'false');
+        flushPendingPopoverAck();
+      }
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) clearTabAttention();
+    else if (state.unseenAlertIds.size === 0) Notif.saveLastSeenAt(new Date().toISOString());
+  });
+  window.addEventListener('focus', () => clearTabAttention());
+  window.addEventListener('pagehide', () => {
+    if (state.unseenAlertIds.size === 0) Notif.saveLastSeenAt(new Date().toISOString());
   });
 
   // Keyboard Navigation
@@ -1818,7 +2355,10 @@
     } else if (e.key === 'Escape') {
       state.spiderClusterKey = null;
       el.telemetryPopover.classList.add('hidden');
-      el.alertPopover.classList.add('hidden');
+      if (!el.alertPopover.classList.contains('hidden')) {
+        el.alertPopover.classList.add('hidden');
+        flushPendingPopoverAck();
+      }
       el.telemetryBtn.setAttribute('aria-expanded', 'false');
       el.alertBtn.setAttribute('aria-expanded', 'false');
       el.intelRail.classList.remove('drawer-open');
@@ -1844,7 +2384,8 @@
   // ── Bootstrap ──────────────────────────────────────────────────────────────
   el.workspace.setAttribute('data-mtab', state.mobileTab);
   tickClock();
-  updateNotifButton();
+  syncNotificationControls();
+  renderAlertCenter();
   renderTheaterBar();
   setInterval(tickClock, 15000);
   setInterval(probeLiveRecovery, 5 * 60000);

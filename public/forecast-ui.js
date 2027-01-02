@@ -33,7 +33,7 @@
     } catch {}
     return `<li>${title}</li>`;
   }
-  let feed = [], wire = [];
+  let feed = [], wire = [], forecastObservedOnce = false;
   const trigger = document.getElementById('forecastBtn');
   const historyKey = id => 'gam:reports:v1:' + id;
   const reports = r => JSON.parse(localStorage.getItem(historyKey(r.id)) || '[]');
@@ -55,13 +55,21 @@
     try {
       const at = now(), all = rows();
       let changed = false;
+      const changedQuestions = [];
       for (const r of all) {
         if (r.resolution) continue;
         const old = reports(r);
         const next = Forecast.collect(r, r.mode === 'ask' || r.indicators?.length ? feed.concat(wire) : feed, at, old);
-        if (next !== old && next.some(item => !old.includes(item))) changed = true;
+        if (next !== old && next.some(item => !old.includes(item))) {
+          changed = true;
+          changedQuestions.push(r.question);
+        }
         if (next !== old) localStorage.setItem(historyKey(r.id), JSON.stringify(next));
       }
+      if (changed && forecastObservedOnce) {
+        window.GAMNotify?.onForecastSignal?.({ count: changedQuestions.length, question: changedQuestions[0] || '' });
+      }
+      if (Array.isArray(activities) && activities.length > 0) forecastObservedOnce = true;
       if (changed && dialog.open && body.querySelector('[data-forecast-log]')) {
         const scroll = dialog.scrollTop;
         log(false);

@@ -6,6 +6,7 @@
   <meta name="author" content="Victor Jotham Ashioya" />
   <meta name="description" content="Follow geopolitical events and crises on a world map, inspect source evidence, track evolving stories and score your forecasts. Runs without API keys." />
   <title>Global Activity Monitor — OSINT Watch Floor</title>
+  <link id="appFavicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%227%22%20fill%3D%22%230d1015%22%2F%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%2210.5%22%20fill%3D%22none%22%20stroke%3D%22%232d384b%22%20stroke-width%3D%221.6%22%2F%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%225.5%22%20fill%3D%22none%22%20stroke%3D%22%2338bdf8%22%20stroke-opacity%3D%220.55%22%20stroke-width%3D%221.2%22%2F%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%222.6%22%20fill%3D%22%2322c55e%22%2F%3E%3C%2Fsvg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -13,6 +14,7 @@
   <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js" defer></script>
   <script src="./assets/forecast.js" defer></script>
+  <script src="./assets/notifications.js" defer></script>
   <script src="./assets/forecast-ui.js" defer></script>
   <script src="./assets/app.js" defer></script>
 </head>
@@ -25,18 +27,38 @@
         <h1 class="brand-title">Global Activity Monitor</h1>
       </div>
 
-      <!-- Live Escalation Notifications Ticker & Dropdown (Prime Top-Center Slot) -->
+      <!-- Live Escalation Notifications Ticker, Quick Sound Toggle & Dropdown (Prime Top-Center Slot) -->
       <div class="popover-anchor topbar-notif-wrap">
-        <button id="alertBtn" type="button" class="escalation-ticker" aria-label="Escalations and notifications" aria-expanded="false" aria-controls="alertPopover">
-          <span class="bell-glyph" aria-hidden="true">▲</span>
-          <span id="escalationTickerText" class="ticker-text">No active escalations</span>
-          <span id="alertCount" class="ticker-count mono-num">0</span>
-        </button>
-        <div id="alertPopover" class="popover-card popover-center popover-wide hidden" role="dialog" aria-label="Recent escalations">
+        <div class="ticker-group">
+          <button id="alertBtn" type="button" class="escalation-ticker" aria-label="Watch-floor alerts and notifications" aria-expanded="false" aria-controls="alertPopover">
+            <span class="bell-glyph" aria-hidden="true">▲</span>
+            <span id="escalationTickerText" class="ticker-text">No active alerts</span>
+            <span id="alertCount" class="ticker-count mono-num">0</span>
+          </button>
+          <button id="soundQuickBtn" type="button" class="sound-quick-btn" aria-label="Toggle alert sound" aria-pressed="false" title="Sound alerts off — click to arm audio">
+            <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></svg>
+          </button>
+        </div>
+        <div id="alertPopover" class="popover-card popover-center popover-wide hidden" role="dialog" aria-label="Watch-floor alerts">
           <div class="popover-head">
-            <span>Escalation Notifications</span>
-            <button id="notifToggleBtn" type="button" class="mini-btn">Enable Alerts</button>
+            <span>Watch-Floor Alerts</span>
+            <button id="markAllReadBtn" type="button" class="mini-btn hidden">Mark read</button>
           </div>
+          <div class="notif-controls">
+            <div class="notif-control-row">
+              <button id="soundToggleBtn" type="button" class="mini-btn" aria-pressed="false">Sound: Off</button>
+              <button id="testPingBtn" type="button" class="mini-btn" title="Preview radar alert chime">Test Ping</button>
+              <button id="notifToggleBtn" type="button" class="mini-btn" aria-pressed="false">Desktop: Off</button>
+              <button id="forecastPingBtn" type="button" class="mini-btn active" aria-pressed="true" title="Soft chime on new Ask GAM matches when sound is armed">Ask GAM</button>
+            </div>
+            <div id="alertScopeBar" class="notif-scope-bar" role="group" aria-label="Alert threshold filter">
+              <button type="button" class="scope-pill active" data-alert-scope="all" aria-pressed="true">All</button>
+              <button type="button" class="scope-pill" data-alert-scope="critical" aria-pressed="false">Critical ≥7.5</button>
+              <button type="button" class="scope-pill" data-alert-scope="watched" aria-pressed="false">Watched</button>
+            </div>
+          </div>
+          <div id="watchlistBar" class="watchlist-bar"></div>
+          <div id="catchUpBanner" class="catchup-banner hidden"></div>
           <div id="alertList" class="alert-list"></div>
         </div>
       </div>

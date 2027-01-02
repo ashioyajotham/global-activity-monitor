@@ -1321,42 +1321,184 @@ function finishPipeline(articles, { previous = [], now, history = {}, countryBas
     return { audit, articles, situations: buildSituations(articles, previous, now, { history, countryBaselines }), pipelineVersion: VERSION };
 }
 
+function alertPayloadBase(s, now) {
+    return {
+        situationId: s.id,
+        name: s.name,
+        eventTitle: s.eventTitle || s.headline || s.name,
+        region: s.region || null,
+        countryCode: s.theater?.code || null,
+        storylineId: s.storyline?.id || null,
+        storylineKey: s.storyline?.key || null,
+        storylineLabel: s.storyline?.label || null,
+        type: s.type,
+        time: now,
+        recordedAt: now,
+        evidenceIds: Array.isArray(s.evidenceIds) ? s.evidenceIds : [],
+        pipelineVersion: VERSION,
+    };
+}
+
 function advanceAlerts(situations, state = {}, { successful = true, now = new Date().toISOString() } = {}) {
-    const next = structuredClone(state), alerts = [];
-    if (!successful) { for (const s of Object.values(next)) { s.pending = null; s.streak = 0; } return { state: next, alerts }; }
+    const next = structuredClone(state || {}), alerts = [];
+    if (!successful) {
+        for (const [id, entry] of Object.entries(next)) {
+            if (id === '_meta' || !entry || typeof entry !== 'object') continue;
+            entry.pending = null;
+            entry.streak = 0;
+        }
+        return { state: next, alerts };
+    }
+
+    const hasBaseline = Boolean(next._meta?.seeded && next._meta?.version === VERSION)
+        || Object.entries(next).some(([id, entry]) => id !== '_meta' && entry?.version === VERSION);
+    const seenFronts = new Set(
+        next._meta?.version === VERSION && Array.isArray(next._meta.seenFronts) ? next._meta.seenFronts : []
+    );
+
     const active = new Set(situations.map(s => s.id));
-    for (const [id, s] of Object.entries(next)) if (!active.has(id)) { s.pending = null; s.streak = 0; }
+    for (const [id, entry] of Object.entries(next)) {
+        if (id === '_meta' || !entry || typeof entry !== 'object') continue;
+        if (!active.has(id)) { entry.pending = null; entry.streak = 0; }
+    }
+
     for (const s of situations) {
         const old = next[s.id];
+        const confirmed = s.evidenceState === 'confirmed';
+        const score = Number(s.score) || 0;
+        const evidenceIds = Array.isArray(s.evidenceIds) ? s.evidenceIds : [];
+
         if (!old || old.version !== VERSION) {
-            next[s.id] = { version: VERSION, baseline: s.evidenceState === 'confirmed' ? s.score : 0, pending: null, streak: 0, seen: s.evidenceIds, alerted: [] };
+            const fireNewCritical = hasBaseline && confirmed && score >= 7.5;
+            next[s.id] = {
+                version: VERSION,
+                baseline: confirmed ? score : 0,
+                pending: null,
+                streak: 0,
+                seen: [...evidenceIds],
+                alerted: fireNewCritical ? [score] : [],
+                lastSeenAt: now,
+            };
+            if (fireNewCritical) {
+                alerts.push({
+                    ...alertPayloadBase(s, now),
+                    id: `alert-${hash(`${s.id}:${VERSION}:new-critical:${score}`)}`,
+                    kind: 'new-critical',
+                    authoritative: s.confidence === 'authoritative',
+                    previousScore: null,
+                    from: 'new',
+                    to: 'critical',
+                    score,
+                });
+            }
             continue;
         }
-        if (s.evidenceState !== 'confirmed') { old.pending = null; old.streak = 0; continue; }
-        if (s.score <= old.baseline) { old.pending = null; old.streak = 0; continue; }
-        if (old.pending !== s.score) { old.pending = s.score; old.streak = 0; old.novel = s.evidenceIds.some(id => !old.seen.includes(id)); }
-        old.novel ||= s.evidenceIds.some(id => !old.seen.includes(id));
-        old.streak++;
-        if (old.streak >= 2 && old.novel && !old.alerted.includes(s.score)) {
+
+        old.lastSeenAt = now;
+        if (!confirmed) { old.pending = null; old.streak = 0; continue; }
+
+        // Brand-new confirmation of a Critical (>= 7.5) situation previously tracked as developing
+        if (hasBaseline && old.baseline === 0 && score >= 7.5 && (!Array.isArray(old.alerted) || old.alerted.length === 0)) {
             alerts.push({
-                id: `alert-${hash(`${s.id}:${VERSION}:${s.score}`)}`,
-                situationId: s.id,
-                name: s.name,
+                ...alertPayloadBase(s, now),
+                id: `alert-${hash(`${s.id}:${VERSION}:new-critical:${score}`)}`,
+                kind: 'new-critical',
+                authoritative: s.confidence === 'authoritative',
+                previousScore: null,
+                from: 'developing',
+                to: 'critical',
+                score,
+            });
+            old.alerted = [score];
+            old.baseline = score;
+            old.seen = [...new Set([...(old.seen || []), ...evidenceIds])];
+            old.pending = null;
+            old.streak = 0;
+            continue;
+        }
+
+        if (score <= old.baseline) { old.pending = null; old.streak = 0; continue; }
+        if (old.pending !== score) {
+            old.pending = score;
+            old.streak = 0;
+            old.novel = evidenceIds.some(id => !old.seen.includes(id));
+        }
+        old.novel ||= evidenceIds.some(id => !old.seen.includes(id));
+        old.streak++;
+        if (old.streak >= 2 && old.novel && !old.alerted.includes(score)) {
+            alerts.push({
+                ...alertPayloadBase(s, now),
+                id: `alert-${hash(`${s.id}:${VERSION}:${score}`)}`,
+                kind: 'escalation',
+                previousScore: old.baseline > 0 ? old.baseline : null,
                 from: old.baseline >= 7.5 ? 'critical' : old.baseline >= 4.5 ? 'elevated' : old.baseline ? 'stable' : 'developing',
                 to: s.status,
-                score: s.score,
-                type: s.type,
-                time: now,
-                evidenceIds: s.evidenceIds,
-                pipelineVersion: VERSION,
+                score,
             });
-            old.alerted.push(s.score);
-            old.baseline = s.score;
-            old.seen = [...new Set([...old.seen, ...s.evidenceIds])];
+            old.alerted.push(score);
+            old.baseline = score;
+            old.seen = [...new Set([...old.seen, ...evidenceIds])];
             old.pending = null;
             old.streak = 0;
         }
     }
+
+    // Spillover -> Counter-Offensive / Retaliatory Front Promotion alerts (1 per front key once confirmed)
+    const promotedFronts = new Map();
+    for (const s of situations) {
+        const st = s.storyline;
+        if (!st || (st.kind !== 'counter-offensive' && st.kind !== 'retaliation') || !st.key) continue;
+        if (!promotedFronts.has(st.key)) promotedFronts.set(st.key, { story: st, members: [] });
+        promotedFronts.get(st.key).members.push(s);
+    }
+    for (const [frontKey, { story, members }] of promotedFronts) {
+        if (!hasBaseline) {
+            seenFronts.add(frontKey);
+            continue;
+        }
+        if (seenFronts.has(frontKey)) continue;
+        if (!members.some(m => m.evidenceState === 'confirmed')) continue;
+        const lead = members.find(m => m.id === story.leadId)
+            || [...members].sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0))[0];
+        if (!lead) continue;
+        seenFronts.add(frontKey);
+        const leadScore = Number(lead.score) || 0;
+        const leadEntry = next[lead.id];
+        if (leadEntry && lead.evidenceState === 'confirmed' && leadEntry.baseline < leadScore) {
+            leadEntry.baseline = leadScore;
+            if (!leadEntry.alerted.includes(leadScore)) leadEntry.alerted.push(leadScore);
+            leadEntry.seen = [...new Set([...(leadEntry.seen || []), ...(lead.evidenceIds || [])])];
+            leadEntry.pending = null;
+            leadEntry.streak = 0;
+        }
+        alerts.push({
+            ...alertPayloadBase(lead, now),
+            id: `alert-${hash(`front:${frontKey}:${VERSION}:${story.kind}`)}`,
+            kind: 'front-promoted',
+            frontKind: story.kind,
+            name: story.label || lead.name,
+            parentStoryLabel: story.parentStoryLabel || null,
+            previousScore: null,
+            from: 'spillover',
+            to: story.kind,
+            score: leadScore || null,
+        });
+    }
+
+    next._meta = {
+        seeded: hasBaseline || situations.length > 0,
+        version: VERSION,
+        seenFronts: [...seenFronts].slice(-200),
+    };
+
+    const sitEntries = Object.entries(next).filter(([id]) => id !== '_meta');
+    if (sitEntries.length > 500) {
+        const inactive = sitEntries
+            .filter(([id]) => !active.has(id))
+            .sort((a, b) => Date.parse(a[1]?.lastSeenAt || 0) - Date.parse(b[1]?.lastSeenAt || 0));
+        for (const [id] of inactive.slice(0, sitEntries.length - 500)) delete next[id];
+    }
+
     return { state: next, alerts };
 }
 
