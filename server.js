@@ -29,6 +29,7 @@ const { createRunner } = require('./scan-worker');
 const { monitorEventLoopDelay } = require('node:perf_hooks');
 const db = require('./db');
 const { geocodePlace, isEnabled: geocodingEnabled } = require('./geocoding');
+const { createAdsbClient, parsePointsParam } = require('./adsb');
 
 const PASSWORD = process.env.AUTH_PASSWORD || '';
 const USER = process.env.AUTH_USER || 'monitor';
@@ -161,9 +162,10 @@ function summarizeProviders(sources) {
     return byFamily;
 }
 
-function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, fetchCrisisImpl = fetchCrisisFeeds, triageImpl = triageRawItems, embedImpl = embedArticles, now = () => new Date().toISOString() } = {}) {
+function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, fetchCrisisImpl = fetchCrisisFeeds, triageImpl = triageRawItems, embedImpl = embedArticles, adsbImpl = null, now = () => new Date().toISOString() } = {}) {
     const app = express();
     app.disable('x-powered-by');
+    const adsbClient = adsbImpl || createAdsbClient({ now: () => Date.parse(now()) || Date.now() });
 
     // Configurable CORS for Option B hosted backend (e.g. CORS_ORIGINS=https://ashioyajotham.github.io)
     app.use((req, res, next) => {
@@ -398,6 +400,18 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
     app.get('/api/trends', (_, res) => res.json({ pipelineVersion: VERSION, trends: latest.situations.map(s => ({ id: s.id, name: s.name, points: db.getTrend(s.id, 1, now()) })) }));
     app.get('/api/trends/:id', (req, res) => res.json({ id: req.params.id, pipelineVersion: VERSION, trend: db.getTrend(req.params.id, positive(req.query.days, 7, 30), now()) }));
     app.get('/api/escalations', (req, res) => res.json({ escalations: db.getAlerts(positive(req.query.limit, 50, 200)) }));
+    app.get('/api/adsb/mil', async (req, res, next) => {
+        const points = parsePointsParam(req.query);
+        if (!points) return res.status(400).json({ error: 'Valid points=lat,lng;... or lat & lng query parameters are required' });
+        try {
+            const payload = await adsbClient.queryTheaterAircraft({
+                points,
+                radiusKm: req.query.radiusKm,
+                force: req.query.force === '1',
+            });
+            res.json(payload);
+        } catch (err) { next(err); }
+    });
     app.use((error, req, res, next) => { res.status(error.status || 500).json({ error: error.status ? error.message : 'Internal error' }); });
 
     return {

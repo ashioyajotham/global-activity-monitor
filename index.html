@@ -16,6 +16,7 @@
   <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js" defer></script>
   <script src="./assets/forecast.js" defer></script>
   <script src="./assets/notifications.js" defer></script>
+  <script src="./assets/sitrep.js" defer></script>
   <script src="./assets/forecast-ui.js" defer></script>
   <script src="./assets/app.js" defer></script>
 </head>
@@ -138,6 +139,7 @@
             <g id="countriesLayer"></g>
             <path id="bordersPath" class="map-borders"></path>
           </g>
+          <g id="aircraftLayer"></g>
           <g id="pinsLayer"></g>
         </svg>
 
@@ -169,7 +171,7 @@
       <aside class="intel-rail" id="intelRail" aria-label="Intelligence dossier and live wire">
         <div class="intel-tabs" role="tablist">
           <button id="tabDossier" type="button" class="intel-tab" role="tab" aria-selected="false">
-            <span>Situation Dossier</span>
+            <span id="tabDossierLabel">Situation Dossier</span>
             <span id="dossierIndicator" class="tab-dot hidden"></span>
           </button>
           <button id="tabWire" type="button" class="intel-tab active" role="tab" aria-selected="true">

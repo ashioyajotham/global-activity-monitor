@@ -24,6 +24,7 @@ flowchart LR
         RSS["30 Diversified News & OSINT Feeds\n(Wires · Horn of Africa · Africa · Asia · Europe · Clash Report)"]
         GDELT["GDELT Doc API\n(4 Focused English Themes)"]
         AG["Crisis Agencies\n(USGS · GDACS · NASA EONET)"]
+        ADSB["Keyless Live Mil ADS-B\n(adsb.fi · adsb.lol 45s Cache)"]
     end
 
     subgraph Core["Deterministic Keyless Core (Node.js Worker)"]
@@ -50,8 +51,8 @@ flowchart LR
     end
 
     subgraph UI["Tactical Watch-Floor UI (Browser)"]
-        MAP["D3 World Globe\n(Screen-Space Clustering & Spiderfy)"]
-        FEED["Storylines · Countries · Incidents\n(Situation Dossier & 48h Live Wire)"]
+        MAP["D3 World Globe\n(Clustering · Spiderfy · Opt-in ADS-B Overlay)"]
+        FEED["Storylines · Countries · Incidents\n(Theater SITREP · Dossier · 48h Live Wire)"]
         NOTIF["Watch-Floor Alerts\n(Web Audio Chimes · Watchlist · ?sit=)"]
         FC["Personal Forecasts Ledger\n(Browser-Local Brier Calibration)"]
     end
@@ -59,6 +60,7 @@ flowchart LR
     RSS --> NORM
     GDELT --> NORM
     AG --> NORM
+    ADSB -.on-demand /api/adsb/mil.-> API
     GEM -.-> CLS
     GEM -.-> CLU
     GMAP -.-> GEO
@@ -75,11 +77,15 @@ flowchart LR
    - **Storylines** *(default)*: Groups multi-party conflicts dynamically into **Coalitions**, **Bilateral Fronts**, **Spillover Sub-Theaters**, **Counter-Offensive / Retaliatory Fronts**, and **Non-State Armed Actor Fronts** (`Sudan · RSF`, `Israel · Hezbollah`). Spillover defensive impacts (air-defense interceptions, airspace closures) automatically inherit into their uniquely active parent conflict without hardcoding theaters, while civilian victim nationalities (`"Indian national killed in Dubai"`) and peacekeeping bodies (`UN`, `NATO`) never invent bogus war fronts.
    - **Countries**: Consolidates all developments inside each country grouped cleanly by distinct topic so unrelated local events (e.g. a wildfire vs. a diplomatic summit) stay separable.
    - **Incidents**: Event-first feed with a 3-way scope toggle (**`All`** · **`Standalone`** · **`Sites`**) synced directly with map pins.
-2. **Situation Dossier, OSINT Pivots & Source Provenance**:
-   - Select any map pin or card to inspect severity, verification state (`Confirmed`, `Verified Agency`, `Developing`), **Situation Evolution** (`First seen → Confirmed → Peak → Latest`, plus 30-day country surge when anomalous), 7-day sparkline, and **Supporting Coverage** with independence tags (`Original`, `via Reuters`/`AFP`/`AP`, `Syndicated`, `OSINT`, `Investigative`, `Agency`).
-   - Pinned dossiers include one-click **OSINT Coordinate Pivots** pre-centered on the incident's coordinates: **NASA FIRMS** (24h thermal hotspots), **ADS-B Exchange** (live airspace), **MarineTraffic** (live AIS vessel traffic), **Google Satellite**, and **OpenStreetMap**.
+2. **Theater SITREP & Live Military ADS-B Watch**:
+   - Clicking any active kinetic conflict or insurgency Storyline (`Armed Conflict`, `Military Operations`, `Terrorism & Insurgency`) opens a **Theater SITREP** directly in the right rail (with a 1-click **`Theater SITREP | Incident Dossier`** switcher and collapsible left/right panels via `«`/`»` or `[`/`]`).
+   - **Evidence-Linked Operational Rollup**: Aggregates active sites (flagging newly expanded `<12h` fronts), territorial control shifts (`Captured`, `Retaken`, `Besieged`), force movements & posture shifts (`Deployment`, `Advance`, `Withdrawal`, `Airspace / Logistics`), asymmetric/insurgency tactics (`VBIED`, `IED`, `Ambush`, `Base Raid`, `Drone/Mortar`), and cited platforms/munitions/armed units — every chip filters the attributed dispatch log directly, without ever double-counting casualties or fabricating empty sections.
+   - **Live Military Airspace (`ADS-B · Mil`)**: Queries keyless `opendata.adsb.fi/api/v2/mil` (with `api.adsb.lol/v2/mil` failover) through a shared 45-second backend cache (`/api/adsb/mil`) with `300 / 550 / 900 km` theater radius controls, dynamic ICAO role classification (`ISR / AWACS`, `UAV / Drone`, `Tanker`, `Combat / Strike`, `Strategic/Tactical Airlift`, `Helicopter`), an opt-in **`Plot on map`** D3 aircraft heading overlay, and one-click **`Copy SITREP`** Markdown export.
+3. **Situation Dossier, OSINT Pivots & Source Provenance**:
+   - Select any map pin or incident card to inspect severity, verification state (`Confirmed`, `Verified Agency`, `Developing`), **Situation Evolution** (`First seen → Confirmed → Peak → Latest`, plus 30-day country surge when anomalous), 7-day sparkline, and **Supporting Coverage** with independence tags (`Original`, `via Reuters`/`AFP`/`AP`, `Syndicated`, `OSINT`, `Investigative`, `Agency`).
+   - Pinned dossiers include one-click **OSINT Coordinate Pivots** pre-centered on the incident's coordinates: **NASA FIRMS** (24h thermal hotspots at `10z`/`11z` for sites, `6z` for areas), **ADS-B Exchange**, **MarineTraffic**, **Google Satellite** (dropping an exact pin on site-specific coordinates), and **OpenStreetMap**.
    - Append `?debug=1` to the URL when troubleshooting to reveal the opt-in **Developer Inspector** (engine provenance, rule vs. Gemini diffs, pin resolution, and local QA flags).
-3. **Watch-Floor Notifications & Deep-Linking**:
+4. **Watch-Floor Notifications & Deep-Linking**:
    - The top-center alert center surfaces **Confirmed Escalations** (`previousScore → score/10`), **New Critical (`≥ 7.5`) Confirmed/Agency Events**, **Spillover → Counter-Offensive / Retaliatory Front Promotions**, and **Watched Storyline / Country Updates**.
    - **Sound is OFF by default** until armed via the 1-click speaker icon or alert popover (`Sound: On` / `Test Ping`, synthesized via Web Audio with a 15s priority cooldown — zero audio asset downloads).
    - Star (`☆`/`★`) any Storyline or Country to build a browser-local **Watchlist**, filter alerts by **`All` · `Critical ≥7.5` · `Watched`**, receive background tab title `(N) ▲` + radar favicon badges, catch up on missed alerts on return (*While You Were Away*), and share any situation directly with **`Copy link`** (`?sit=<id>`).
@@ -135,6 +141,7 @@ Open [http://127.0.0.1:4000](http://127.0.0.1:4000). Live reporting requires out
 | Classification | Deterministic English OSINT rules, continuous severity rubric, structured event records, non-self-confirming OSINT channel guard | Gemini structured triage (`GEMINI_API_KEY`) cached permanently in SQLite |
 | Clustering & Storylines | Stemmed IDF cosine clustering, grammatical directed-role coalition/spillover graph, civilian nationality & org filters | Gemini 256d embeddings (`GEMINI_EMBEDDING_MODEL`) & optional `relations` merge |
 | Geography | Offline 34k GeoNames city gazetteer, Natural Earth country polygons, maritime basins | Google Maps Geocoding (`GOOGLE_MAPS_API_KEY`) cached in SQLite |
+| Theater SITREP & Live Mil ADS-B | Evidence-linked conflict/insurgency asset, movement & control-shift extractor (`public/sitrep.js`), Markdown SITREP export, and live `adsb.fi`/`adsb.lol` military transponder proxy (`/api/adsb/mil`) with opt-in map overlay | — *(100% keyless)* |
 | Alerts & Forecasts | Watch-Floor Notifications (Web Audio chimes, Watchlist, Catch-Up Digest, `?sit=` deep-links) & Personal Brier Forecast Ledger | — *(100% local & keyless)* |
 | Deployment | Local Node server or Dual-Mode GitHub Pages (live WS/REST + 20m static JSON snapshot fallback) | Render / Docker live backend via `MONITOR_API_URL` |
 

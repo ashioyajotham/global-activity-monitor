@@ -137,6 +137,7 @@
   }
   const initialLayout = loadLayoutPrefs();
   const Notif = typeof Notifications !== 'undefined' ? Notifications : window.Notifications;
+  const SitrepApi = typeof Sitrep !== 'undefined' ? Sitrep : window.Sitrep;
   const IS_DEBUG_MODE = new URLSearchParams(location.search).get('debug') === '1';
   const BASE_TITLE = document.title || 'Global Activity Monitor — OSINT Watch Floor';
   const alertCooldown = Notif.createCooldownTracker();
@@ -162,6 +163,13 @@
     category: 'ALL',
     search: '',
     selectedId: null,
+    selectedStoryId: null,
+    dossierMode: 'incident', // 'incident' | 'sitrep'
+    sitrepFilter: null, // { kind, label, incidentIds: Set<string> } | null
+    adsbCache: new Map(), // `${storyId}:${radiusKm}` -> { fetchedAtMs, data }
+    adsbRadiusKm: 550,
+    adsbPlotOnMap: false,
+    adsbLoadingKey: null,
     rightTab: 'wire',
     wireFilter: 'all',
     mobileTab: 'situations',
@@ -221,6 +229,7 @@
     mobileWireToggle: document.getElementById('mobileWireToggle'),
     closeTabletRail: document.getElementById('closeTabletRail'),
     tabDossier: document.getElementById('tabDossier'),
+    tabDossierLabel: document.getElementById('tabDossierLabel'),
     tabWire: document.getElementById('tabWire'),
     dossierIndicator: document.getElementById('dossierIndicator'),
     wireCountBadge: document.getElementById('wireCountBadge'),
@@ -246,6 +255,7 @@
 
   const svg = d3.select('#worldSvg');
   const viewportG = d3.select('#mapViewport');
+  const aircraftG = d3.select('#aircraftLayer');
   const pinsG = d3.select('#pinsLayer');
 
   const zoomBehavior = d3.zoom()
@@ -344,6 +354,27 @@
     svg.transition().duration(360).ease(d3.easeCubicOut).call(zoomBehavior.transform, t);
   }
 
+  function fitTheaterBounds(bounds) {
+    if (!bounds || !mapReady) return;
+    const sw = projection([bounds.minLng, bounds.minLat]);
+    const ne = projection([bounds.maxLng, bounds.maxLat]);
+    if (!sw || !ne) return;
+    const dx = Math.abs(ne[0] - sw[0]);
+    const dy = Math.abs(ne[1] - sw[1]);
+    const cx = (sw[0] + ne[0]) / 2;
+    const cy = (sw[1] + ne[1]) / 2;
+    let k = 3.8;
+    if (dx > 6 || dy > 6) {
+      k = Math.min((mapW * 0.68) / Math.max(dx, 24), (mapH * 0.64) / Math.max(dy, 24));
+      k = Math.max(2.1, Math.min(5.2, k));
+    }
+    const tx = mapW / 2 - cx * k;
+    const ty = mapH / 2 - cy * k;
+    state.theater = 'custom';
+    renderTheaterBar();
+    svg.transition().duration(360).ease(d3.easeCubicOut).call(zoomBehavior.transform, d3.zoomIdentity.translate(tx, ty).scale(k));
+  }
+
   function resetZoom() {
     state.theater = 'global';
     state.spiderClusterKey = null;
@@ -391,6 +422,9 @@
       state.incidentScope = 'all';
     }
     state.selectedId = act.id;
+    state.selectedStoryId = act.storyline?.id || null;
+    state.dossierMode = 'incident';
+    state.sitrepFilter = null;
     state.rightTab = 'dossier';
     if (updateUrl && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
       try {
@@ -411,6 +445,47 @@
     renderPins();
     renderRightRail();
     loadTrendIfAvailable(act);
+  }
+
+  function isKineticStoryId(storyId) {
+    if (!storyId || !SitrepApi) return false;
+    const members = state.activities.filter(a => a.storyline?.id === storyId);
+    return SitrepApi.isKineticStoryline(members);
+  }
+
+  function selectStorySitrep(storyId, { focusMap = true, openDrawer = true } = {}) {
+    if (!storyId || !SitrepApi) return;
+    const members = state.activities.filter(a => a.storyline?.id === storyId);
+    if (!members.length) return;
+    const lead = members.find(a => a.id === a.storyline?.leadId) || members[0];
+    if (!SitrepApi.isKineticStoryline(members)) {
+      selectSituation(lead.id, { focusMap, openDrawer });
+      return;
+    }
+    const switchingStory = state.selectedStoryId !== storyId;
+    if (switchingStory) {
+      state.adsbPlotOnMap = false;
+      state.sitrepFilter = null;
+    }
+    state.selectedStoryId = storyId;
+    if (!state.selectedId || !members.some(m => m.id === state.selectedId)) {
+      state.selectedId = lead.id;
+    }
+    state.dossierMode = 'sitrep';
+    state.rightTab = 'dossier';
+    if (window.innerWidth <= 899) {
+      setMobileTab('dossier');
+    } else if (openDrawer) {
+      setRightCollapsed(false);
+    }
+    const sitrep = SitrepApi.buildTheaterSitrep(storyId, state.activities, { now: state.envelope?.lastFetch || new Date().toISOString() });
+    if (focusMap && sitrep?.bounds) {
+      fitTheaterBounds(sitrep.bounds);
+    }
+    renderSituationList();
+    renderPins();
+    renderRightRail();
+    if (sitrep) loadAdsbForSitrep(sitrep);
   }
 
   // ── Rendering: Zone 1 (Top Command Bar & Telemetry) ────────────────────────
@@ -1105,8 +1180,11 @@
         watchToggleHtml = `<span class="watch-toggle ${watched ? 'watched' : ''}" role="button" tabindex="0" aria-pressed="${watched}" data-watch-kind="country" data-watch-code="${escapeHtml(act.theater.code)}" data-watch-label="${escapeHtml(act.theater.name || displayTitle)}" title="${watched ? 'Watching country — click to unwatch' : 'Watch country for alerts'}">${watched ? '★' : '☆'}</span>`;
       }
 
+      const isKineticStory = Boolean(mode === 'story' && story && SitrepApi?.isKineticStoryline(members));
+      const sitrepPill = isKineticStory ? '<span class="sitrep-card-tag">SITREP</span>' : '';
+
       return `
-        <button type="button" role="listitem" class="sit-card ${selected ? 'selected' : ''} ${isDev ? 'developing' : ''} ${story?.kind === 'counter-offensive' || story?.kind === 'retaliation' ? 'card-counter-front' : ''}" data-sit="${escapeHtml(act.id)}" style="border-left-color:${selected || !isDev ? color : 'var(--border-strong)'}">
+        <button type="button" role="listitem" class="sit-card ${selected ? 'selected' : ''} ${isDev ? 'developing' : ''} ${story?.kind === 'counter-offensive' || story?.kind === 'retaliation' ? 'card-counter-front' : ''}" data-sit="${escapeHtml(act.id)}"${isKineticStory ? ` data-story-sitrep="${escapeHtml(story.id)}"` : ''} style="border-left-color:${selected || !isDev ? color : 'var(--border-strong)'}">
           <div class="sit-top ${isIncidentMode ? 'is-event' : ''}">
             <div class="sit-title-wrap">
               <span class="sev-pill" style="color:${color}">${scoreText}</span>
@@ -1117,7 +1195,7 @@
               <span class="sit-age">${escapeHtml(relativeTime(act.newestEvidenceAt || act.lastChecked))}</span>
             </span>
           </div>
-          ${(kindBadge || parentLine) ? `<div class="story-badge-row">${kindBadge}${parentLine}</div>` : ''}
+          ${(kindBadge || sitrepPill || parentLine) ? `<div class="story-badge-row">${kindBadge}${sitrepPill}${parentLine}</div>` : ''}
           <div class="sit-meta">
             <span class="sit-meta-left">${geoBadge ? `<span class="geo-tag ${geoBadge.isSite ? 'is-site' : ''}">${escapeHtml(geoBadge.text)}</span>` : ''}<span>${escapeHtml(act.type || 'Unclassified')}</span></span>
             ${metaExtra}
@@ -1223,6 +1301,47 @@
 
     pinsG.html(html);
     pinsG.node()._clusters = clusters;
+    renderAircraftOverlay();
+  }
+
+  function aircraftRoleColor(role) {
+    if (role === 'ISR / AWACS' || role === 'UAV / Drone') return '#f59e0b';
+    if (role === 'Combat / Strike') return '#ef4444';
+    if (role === 'Tanker') return '#38bdf8';
+    return '#7dd3fc';
+  }
+
+  function renderAircraftOverlay() {
+    if (!aircraftG || !aircraftG.node()) return;
+    if (!mapReady || state.dossierMode !== 'sitrep' || !state.adsbPlotOnMap || !state.selectedStoryId) {
+      aircraftG.html('');
+      aircraftG.node()._aircraft = [];
+      return;
+    }
+    const cacheKey = `${state.selectedStoryId}:${state.adsbRadiusKm}`;
+    const entry = state.adsbCache.get(cacheKey);
+    const list = entry?.data?.available && Array.isArray(entry.data.aircraft) ? entry.data.aircraft : [];
+    if (!list.length) {
+      aircraftG.html('');
+      aircraftG.node()._aircraft = [];
+      return;
+    }
+    let html = '';
+    for (const ac of list) {
+      const base = projection([ac.lng, ac.lat]);
+      if (!base) continue;
+      const [sx, sy] = zoomTransform.apply(base);
+      const col = aircraftRoleColor(ac.role);
+      const rot = Number.isFinite(ac.track) ? ac.track : 0;
+      html += `<g class="map-aircraft" data-aircraft="${escapeHtml(ac.hex)}" transform="translate(${sx.toFixed(1)},${sy.toFixed(1)})" role="button" aria-label="${escapeHtml(ac.callsign)} ${escapeHtml(ac.role)}" style="cursor:pointer">
+        <circle r="11" fill="transparent" />
+        <g transform="rotate(${rot})">
+          <path d="M0,-6.5 L4.6,4.8 L0,2.4 L-4.6,4.8 Z" fill="${col}" fill-opacity="0.92" stroke="#080a0d" stroke-width="1" />
+        </g>
+      </g>`;
+    }
+    aircraftG.html(html);
+    aircraftG.node()._aircraft = list;
   }
 
   function buildPinSvg(act, x, y, showLabel, rayAngle = -Math.PI / 2, activeStoryId = null, labelOverride = null) {
@@ -1302,19 +1421,24 @@
     }
   }
 
-  // ── Rendering: Zone 4 (Right Tabbed Intel Rail: Dossier <-> Live Wire) ────
+  // ── Rendering: Zone 4 (Right Tabbed Intel Rail: Dossier / SITREP <-> Live Wire) ──
   function renderRightRail() {
     const isDossier = state.rightTab === 'dossier';
+    const showSitrep = state.dossierMode === 'sitrep' && isKineticStoryId(state.selectedStoryId);
+    if (el.tabDossierLabel) {
+      el.tabDossierLabel.textContent = showSitrep ? 'Theater SITREP' : 'Situation Dossier';
+    }
     el.tabDossier.classList.toggle('active', isDossier);
     el.tabDossier.setAttribute('aria-selected', String(isDossier));
     el.tabWire.classList.toggle('active', !isDossier);
     el.tabWire.setAttribute('aria-selected', String(!isDossier));
-    el.dossierIndicator.classList.toggle('hidden', !state.selectedId);
-    el.reopenDossierDot?.classList.toggle('hidden', !state.selectedId);
+    el.dossierIndicator.classList.toggle('hidden', !state.selectedId && !state.selectedStoryId);
+    el.reopenDossierDot?.classList.toggle('hidden', !state.selectedId && !state.selectedStoryId);
     el.dossierView.classList.toggle('hidden', !isDossier);
     el.wireView.classList.toggle('hidden', isDossier);
 
-    renderDossier();
+    if (showSitrep) renderTheaterSitrep();
+    else renderDossier();
     renderWire();
   }
 
@@ -1532,6 +1656,449 @@
     };
   }
 
+  async function copyTextToClipboard(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch { /* fallback below */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch { return false; }
+  }
+
+  function formatAltitude(ac) {
+    if (!ac) return '—';
+    if (ac.onGround) return 'GND';
+    if (ac.altFt == null) return '—';
+    if (ac.altFt >= 18000) return `FL${Math.round(ac.altFt / 100)}`;
+    return `${ac.altFt.toLocaleString('en-US')} ft`;
+  }
+
+  function renderDossierModeBar(storyId, activeMode) {
+    if (!storyId || !isKineticStoryId(storyId)) return '';
+    return `
+      <div class="dossier-mode-bar" role="tablist" aria-label="Dossier view mode">
+        <button type="button" class="dossier-mode-btn ${activeMode === 'sitrep' ? 'active' : ''}" data-dmode="sitrep" data-dstory="${escapeHtml(storyId)}" role="tab" aria-selected="${activeMode === 'sitrep'}">Theater SITREP</button>
+        <button type="button" class="dossier-mode-btn ${activeMode === 'incident' ? 'active' : ''}" data-dmode="incident" data-dstory="${escapeHtml(storyId)}" role="tab" aria-selected="${activeMode === 'incident'}">Incident Dossier</button>
+      </div>`;
+  }
+
+  async function loadAdsbForSitrep(sitrep, { force = false } = {}) {
+    if (!sitrep || !sitrep.anchors?.length) return;
+    const radius = state.adsbRadiusKm || 550;
+    const cacheKey = `${sitrep.storyId}:${radius}`;
+    const cached = state.adsbCache.get(cacheKey);
+    if (!force && cached && (Date.now() - cached.fetchedAtMs) < 45000) {
+      updateAdsbSlot(sitrep);
+      renderAircraftOverlay();
+      return;
+    }
+
+    const baseUrl = apiUrl('/api/adsb/mil');
+    if (!baseUrl) {
+      state.adsbCache.set(cacheKey, {
+        fetchedAtMs: Date.now(),
+        data: { available: false, snapshotMode: true, radiusKm: radius, aircraft: [] },
+      });
+      updateAdsbSlot(sitrep);
+      renderAircraftOverlay();
+      return;
+    }
+
+    state.adsbLoadingKey = cacheKey;
+    updateAdsbSlot(sitrep);
+    const pts = sitrep.anchors.map(a => `${a.lat.toFixed(4)},${a.lng.toFixed(4)}`).join(';');
+    const url = `${baseUrl}?points=${encodeURIComponent(pts)}&radiusKm=${radius}${force ? '&force=1' : ''}`;
+    try {
+      const data = await fetchJsonWithTimeout(url, 9500);
+      state.adsbCache.set(cacheKey, {
+        fetchedAtMs: Date.now(),
+        data: data || { available: false, radiusKm: radius, aircraft: [], error: 'Live ADS-B proxy unreachable' },
+      });
+    } catch {
+      state.adsbCache.set(cacheKey, {
+        fetchedAtMs: Date.now(),
+        data: { available: false, radiusKm: radius, aircraft: [], error: 'Live ADS-B request failed' },
+      });
+    } finally {
+      if (state.adsbLoadingKey === cacheKey) state.adsbLoadingKey = null;
+      if (state.dossierMode === 'sitrep' && state.selectedStoryId === sitrep.storyId) {
+        updateAdsbSlot(sitrep);
+        renderAircraftOverlay();
+      }
+    }
+  }
+
+  function renderAdsbCardHtml(sitrep) {
+    const radius = state.adsbRadiusKm || 550;
+    const cacheKey = `${sitrep.storyId}:${radius}`;
+    const loading = state.adsbLoadingKey === cacheKey;
+    const entry = state.adsbCache.get(cacheKey);
+    const data = entry?.data || null;
+    const b = sitrep.bounds;
+    const fallbackUrl = b
+      ? `https://globe.adsbexchange.com/?lat=${b.centerLat.toFixed(4)}&lon=${b.centerLng.toFixed(4)}&zoom=6`
+      : 'https://globe.adsbexchange.com/';
+
+    let bodyHtml = '';
+    if (!sitrep.anchors?.length) {
+      bodyHtml = '<div class="adsb-note">No pinned theater coordinates available for airspace radius scan.</div>';
+    } else if (loading && !data) {
+      bodyHtml = '<div class="adsb-note">Scanning live military ADS-B transponders…</div>';
+    } else if (!data) {
+      bodyHtml = '<div class="adsb-note">Loading live military airspace…</div>';
+    } else if (data.snapshotMode) {
+      bodyHtml = `<div class="adsb-note">Live ADS-B proxy requires the live API server. <a class="wire-link" href="${escapeHtml(fallbackUrl)}" target="_blank" rel="noopener noreferrer">Open ADS-B Exchange ↗</a></div>`;
+    } else if (!data.available) {
+      bodyHtml = `<div class="adsb-note">Upstream ADS-B feed temporarily unavailable. <a class="wire-link" href="${escapeHtml(fallbackUrl)}" target="_blank" rel="noopener noreferrer">Open ADS-B Exchange ↗</a></div>`;
+    } else if (!data.aircraft?.length) {
+      bodyHtml = `<div class="adsb-note">0 transponder-on military aircraft currently within ${data.radiusKm} km (${data.globalMilCount || 0} tracked globally via ${escapeHtml(data.provider || 'ADS-B')}).</div>`;
+    } else {
+      const rolePills = Object.entries(data.byRole || {})
+        .map(([role, n]) => `<span class="adsb-role-pill" style="border-color:${aircraftRoleColor(role)}">${escapeHtml(role)} <strong>${n}</strong></span>`)
+        .join('');
+      const rows = data.aircraft.slice(0, 14).map(ac => {
+        const sub = [ac.icaoType || 'MIL', ac.role, ac.operator || ac.desc].filter(Boolean).join(' · ');
+        const metrics = `${formatAltitude(ac)} · ${ac.speedKt != null ? ac.speedKt + ' kt' : '—'}${ac.track != null ? ' · ' + ac.track + '°' : ''} · ${ac.distanceKm} km`;
+        return `
+          <a class="adsb-row" href="https://globe.adsbexchange.com/?icao=${encodeURIComponent(ac.hex)}" target="_blank" rel="noopener noreferrer" title="Inspect live track for ${escapeHtml(ac.callsign)} on ADS-B Exchange">
+            <div class="adsb-row-top">
+              <span class="adsb-callsign" style="color:${aircraftRoleColor(ac.role)}">${escapeHtml(ac.callsign)}</span>
+              <span class="adsb-metrics">${escapeHtml(metrics)} ↗</span>
+            </div>
+            <div class="adsb-row-sub">${escapeHtml(sub)}</div>
+          </a>`;
+      }).join('');
+      const moreNote = data.matchedCount > 14 ? `<div class="adsb-note">Showing 14 of ${data.matchedCount} within ${data.radiusKm} km · <a class="wire-link" href="${escapeHtml(fallbackUrl)}" target="_blank" rel="noopener noreferrer">View all on ADS-B ↗</a></div>` : '';
+      bodyHtml = `
+        <div class="adsb-role-pills">${rolePills}</div>
+        <div class="adsb-list">${rows}</div>
+        ${moreNote}
+        <div class="adsb-meta-foot">Source: ${escapeHtml(data.provider || 'ADS-B')} · ${data.stale ? 'stale cache · ' : ''}${escapeHtml(relativeTime(data.fetchedAt))} ago · ${data.globalMilCount || 0} mil global</div>`;
+    }
+
+    const canPlot = Boolean(data?.available && data.aircraft?.length);
+    return `
+      <div class="sitrep-box adsb-box">
+        <div class="adsb-head">
+          <span class="section-label" style="margin:0">Live Military Airspace (ADS-B)</span>
+          <div class="adsb-controls">
+            ${[300, 550, 900].map(r => `<button type="button" class="mini-btn ${radius === r ? 'active' : ''}" data-adsb-radius="${r}">${r}km</button>`).join('')}
+            <button type="button" class="mini-btn ${state.adsbPlotOnMap ? 'active' : ''}" id="adsbPlotBtn" ${canPlot ? '' : 'disabled'} aria-pressed="${state.adsbPlotOnMap}" title="Overlay live aircraft headings on the map">${state.adsbPlotOnMap ? 'On Map ✓' : 'Plot on map'}</button>
+            <button type="button" class="mini-btn" id="adsbRefreshBtn" ${loading ? 'disabled' : ''} title="Refresh live military transponders">↻</button>
+          </div>
+        </div>
+        <div class="adsb-caveat">Transponder-on airlift, tankers, ISR &amp; UAVs · combat sorties typically fly dark.</div>
+        ${bodyHtml}
+      </div>`;
+  }
+
+  function updateAdsbSlot(sitrep) {
+    const slot = document.getElementById('sitrepAdsbSlot');
+    if (!slot || !sitrep) return;
+    slot.innerHTML = renderAdsbCardHtml(sitrep);
+    bindAdsbControls(sitrep);
+  }
+
+  function bindAdsbControls(sitrep) {
+    const slot = document.getElementById('sitrepAdsbSlot');
+    if (!slot) return;
+    for (const btn of slot.querySelectorAll('[data-adsb-radius]')) {
+      btn.onclick = () => {
+        const nextR = Number(btn.getAttribute('data-adsb-radius')) || 550;
+        if (nextR === state.adsbRadiusKm) return;
+        state.adsbRadiusKm = nextR;
+        loadAdsbForSitrep(sitrep);
+      };
+    }
+    const plotBtn = slot.querySelector('#adsbPlotBtn');
+    if (plotBtn) {
+      plotBtn.onclick = () => {
+        state.adsbPlotOnMap = !state.adsbPlotOnMap;
+        updateAdsbSlot(sitrep);
+        renderAircraftOverlay();
+      };
+    }
+    const refBtn = slot.querySelector('#adsbRefreshBtn');
+    if (refBtn) {
+      refBtn.onclick = () => loadAdsbForSitrep(sitrep, { force: true });
+    }
+  }
+
+  function renderTheaterSitrep() {
+    const sitrep = SitrepApi?.buildTheaterSitrep(state.selectedStoryId, state.activities, {
+      now: state.envelope?.lastFetch || new Date().toISOString(),
+    });
+    if (!sitrep) {
+      state.dossierMode = 'incident';
+      renderDossier();
+      return;
+    }
+
+    const color = sevColor(sitrep.tempo.maxScore);
+    const storyWatched = Notif.isWatched(state.watchlist, { kind: 'story', id: sitrep.storyId, key: sitrep.storyKey });
+    const activeFilter = state.sitrepFilter;
+    const isFilterActive = (kind, label) => activeFilter && activeFilter.kind === kind && activeFilter.label === label;
+
+    const sitesHtml = sitrep.sites.length ? `
+      <div class="sitrep-box">
+        <div class="sitrep-box-head">
+          <span class="section-label" style="margin:0">Active Sites &amp; Fronts (${sitrep.sites.length})</span>
+          <span class="mono-muted">Click to filter &amp; locate</span>
+        </div>
+        <div class="chip-wrap">
+          ${sitrep.sites.map(s => `
+            <button type="button" class="site-chip ${s.memberRole !== 'core' ? 'is-spillover' : ''} ${s.isNew12h ? 'is-new' : ''} ${isFilterActive('site', s.name) ? 'active' : ''}" data-sitrep-site="${escapeHtml(s.key)}" title="${escapeHtml(s.name)} · ${s.incidentIds.length} report(s) · max ${s.maxScore.toFixed(1)}/10">
+              <span>${escapeHtml(s.name)}</span>
+              ${s.isNew12h ? '<em class="site-new-tag">NEW</em>' : ''}
+              <span class="chip-count">${s.incidentIds.length}</span>
+            </button>`).join('')}
+        </div>
+      </div>` : '';
+
+    const shiftsHtml = sitrep.controlShifts.length ? `
+      <div class="sitrep-box">
+        <div class="section-label">Territorial &amp; Control Shifts (${sitrep.controlShifts.length})</div>
+        <div class="sitrep-list">
+          ${sitrep.controlShifts.map(c => `
+            <button type="button" class="sitrep-row" data-sitrep-open="${escapeHtml(c.situationId)}">
+              <div class="sitrep-row-head">
+                <span class="shift-pill shift-${escapeHtml(c.tone)}">${escapeHtml(c.kind)}</span>
+                <span class="mono-muted">${escapeHtml(c.region)} · ${c.sourceCount} src · ${escapeHtml(relativeTime(c.at))}</span>
+              </div>
+              <div class="sitrep-row-title">${escapeHtml(c.title)}</div>
+            </button>`).join('')}
+        </div>
+      </div>` : '';
+
+    const movementsHtml = sitrep.movements.length ? `
+      <div class="sitrep-box">
+        <div class="section-label">Force Movements &amp; Posture (${sitrep.movements.length})</div>
+        <div class="sitrep-list">
+          ${sitrep.movements.map(m => `
+            <button type="button" class="sitrep-row" data-sitrep-open="${escapeHtml(m.situationId)}">
+              <div class="sitrep-row-head">
+                <span class="move-pill move-${escapeHtml(m.tone)}">${escapeHtml(m.kind)}</span>
+                <span class="mono-muted">${escapeHtml(m.region)} · ${m.sourceCount} src · ${escapeHtml(relativeTime(m.at))}</span>
+              </div>
+              <div class="sitrep-row-title">${escapeHtml(m.title)}</div>
+            </button>`).join('')}
+        </div>
+      </div>` : '';
+
+    const assetDomains = [
+      ['Air / Aviation', sitrep.assets.air],
+      ['Missiles / Drones / Air Defense', sitrep.assets.strikeAd],
+      ['Naval / Maritime', sitrep.assets.naval],
+      ['Ground Hardware & Units', sitrep.assets.groundUnits],
+    ].filter(([, list]) => list.length > 0);
+
+    const assetsHtml = (assetDomains.length || sitrep.tactics.length) ? `
+      <div class="sitrep-box">
+        <div class="sitrep-box-head">
+          <span class="section-label" style="margin:0">Reported Assets, Units &amp; Tactics</span>
+          <span class="mono-muted">Evidence-cited · click to filter</span>
+        </div>
+        ${assetDomains.map(([title, list]) => `
+          <div class="asset-group">
+            <div class="asset-group-label">${escapeHtml(title)}</div>
+            <div class="chip-wrap">
+              ${list.map(x => `
+                <button type="button" class="asset-chip ${isFilterActive('asset', x.label) ? 'active' : ''}" data-sitrep-asset="${escapeHtml(x.key)}" title="Cited in ${x.incidentIds.length} incident(s) across ${x.sourceCount} source(s)">
+                  <span>${escapeHtml(x.label)}</span>
+                  <span class="chip-count">${x.incidentIds.length}</span>
+                </button>`).join('')}
+            </div>
+          </div>`).join('')}
+        ${sitrep.tactics.length ? `
+          <div class="asset-group">
+            <div class="asset-group-label">Asymmetric / Insurgency Tactics</div>
+            <div class="chip-wrap">
+              ${sitrep.tactics.map(t => `
+                <button type="button" class="asset-chip tactic-chip ${isFilterActive('tactic', t.label) ? 'active' : ''}" data-sitrep-tactic="${escapeHtml(t.label)}" title="Cited in ${t.incidentIds.length} incident(s) across ${t.sourceCount} source(s)">
+                  <span>${escapeHtml(t.label)}</span>
+                  <span class="chip-count">${t.incidentIds.length}</span>
+                </button>`).join('')}
+            </div>
+          </div>` : ''}
+      </div>` : '';
+
+    const visibleDispatches = activeFilter
+      ? sitrep.dispatches.filter(d => activeFilter.incidentIds.has(d.id))
+      : sitrep.dispatches;
+
+    const childFrontsHtml = sitrep.childFronts.length ? `
+      <div class="sitrep-links">
+        <div class="story-subhead subhead-counter">Promoted Active Fronts (${sitrep.childFronts.length})</div>
+        ${sitrep.childFronts.map(cf => `<button type="button" class="story-rel-link rel-counter" data-sitrep-story="${escapeHtml(cf.storyId)}">⚔ ${escapeHtml(cf.label)} (${cf.count}) →</button>`).join('')}
+      </div>` : '';
+
+    const parentHtml = sitrep.parentFront
+      ? `<button type="button" class="story-rel-link" data-sitrep-story="${escapeHtml(sitrep.parentFront.storyId)}">↑ Parent Theater: ${escapeHtml(sitrep.parentFront.label)}</button>`
+      : '';
+
+    el.dossierView.innerHTML = `
+      <div class="dossier-pad">
+        ${renderDossierModeBar(sitrep.storyId, 'sitrep')}
+
+        <div>
+          <div class="dossier-kicker-row">
+            <span class="dossier-cat" style="color:${color}">THEATER SITREP · ${escapeHtml(sitrep.type || 'Conflict')}</span>
+            ${storyKindBadge(sitrep)}
+          </div>
+          <div class="dossier-title-row" style="margin-top:4px">
+            <h2 class="dossier-region">${escapeHtml(sitrep.label)}</h2>
+          </div>
+          <div class="dossier-geo-row">
+            <span class="mono-muted">${sitrep.tempo.core} core${sitrep.tempo.spillover ? ` · ${sitrep.tempo.spillover} spillover` : ''} · ${sitrep.tempo.confirmed} conf / ${sitrep.tempo.developing} dev</span>
+            <div class="dossier-actions-inline">
+              <button type="button" class="watch-btn ${storyWatched ? 'watched' : ''}" data-watch-kind="story" data-watch-id="${escapeHtml(sitrep.storyId)}" data-watch-key="${escapeHtml(sitrep.storyKey || '')}" data-watch-label="${escapeHtml(sitrep.label)}" aria-pressed="${storyWatched}">${storyWatched ? '★ Watching' : '☆ Watch'}</button>
+              ${sitrep.bounds ? '<button type="button" id="fitTheaterBtn" class="link-action">Fit theater ⌖</button>' : ''}
+              <button type="button" id="copySitrepBtn" class="link-action" title="Copy formatted Markdown SITREP">Copy SITREP</button>
+            </div>
+          </div>
+          <div class="badge-row" style="margin-top:8px">
+            <span class="pill-badge" style="color:${color};border-color:${color}">Peak ${sitrep.tempo.maxScore.toFixed(1)} / 10</span>
+            <span class="pill-badge">${sitrep.sites.length} active site${sitrep.sites.length === 1 ? '' : 's'}</span>
+            ${sitrep.tempo.isAnomalous ? `<span class="pill-badge mom-anomalous">⚡ SURGE ${sitrep.tempo.maxSurge.toFixed(1)}×</span>` : ''}
+          </div>
+        </div>
+
+        ${parentHtml}
+        ${childFrontsHtml}
+        ${sitesHtml}
+        <div id="sitrepAdsbSlot">${renderAdsbCardHtml(sitrep)}</div>
+        ${shiftsHtml}
+        ${movementsHtml}
+        ${assetsHtml}
+
+        <div class="sitrep-box">
+          <div class="sitrep-box-head">
+            <span class="section-label" style="margin:0">Attributed Dispatches (${visibleDispatches.length}${activeFilter ? ' / ' + sitrep.dispatches.length : ''})</span>
+            ${activeFilter ? `<button type="button" id="clearSitrepFilterBtn" class="mini-btn active">✕ ${escapeHtml(activeFilter.label)}</button>` : '<span class="mono-muted">Click any to inspect</span>'}
+          </div>
+          <div class="sitrep-list">
+            ${visibleDispatches.map(d => {
+              const roleTag = d.memberRole === 'spillover'
+                ? `<em class="role-tag role-spillover">Spillover${d.subTheater ? ' · ' + escapeHtml(d.subTheater) : ''}</em>`
+                : d.memberRole === 'diplomatic'
+                  ? `<em class="role-tag role-diplomatic">Diplomatic</em>`
+                  : '';
+              return `
+                <button type="button" class="sitrep-row" data-sitrep-open="${escapeHtml(d.id)}">
+                  <div class="sitrep-row-head">
+                    <span>${roleTag}<strong style="color:${sevColor(d.score)}">${d.score.toFixed(1)}</strong> · ${escapeHtml(d.region)}</span>
+                    <span class="mono-muted">${d.evidenceState === 'confirmed' ? '●' : '○'} ${d.sourceCount} src · ${escapeHtml(relativeTime(d.at))}</span>
+                  </div>
+                  <div class="sitrep-row-title">${escapeHtml(d.title)}</div>
+                  ${d.impact ? `<div class="sitrep-row-impact">${escapeHtml(d.impact)}</div>` : ''}
+                </button>`;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+
+    bindDossierModeBar();
+    bindAdsbControls(sitrep);
+
+    const fitBtn = document.getElementById('fitTheaterBtn');
+    if (fitBtn && sitrep.bounds) fitBtn.onclick = () => fitTheaterBounds(sitrep.bounds);
+
+    const copyBtn = document.getElementById('copySitrepBtn');
+    if (copyBtn) {
+      copyBtn.onclick = async () => {
+        const adsbEntry = state.adsbCache.get(`${sitrep.storyId}:${state.adsbRadiusKm || 550}`);
+        const md = SitrepApi.formatMarkdown(sitrep, adsbEntry?.data || null);
+        const ok = await copyTextToClipboard(md);
+        copyBtn.textContent = ok ? 'Copied ✓' : 'Copy failed';
+        setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = 'Copy SITREP'; }, 1800);
+      };
+    }
+
+    for (const wBtn of el.dossierView.querySelectorAll('[data-watch-kind]')) {
+      wBtn.onclick = () => handleWatchElement(wBtn);
+    }
+    for (const openBtn of el.dossierView.querySelectorAll('[data-sitrep-open]')) {
+      openBtn.onclick = () => selectSituation(openBtn.getAttribute('data-sitrep-open'), { focusMap: true });
+    }
+    for (const storyBtn of el.dossierView.querySelectorAll('[data-sitrep-story]')) {
+      storyBtn.onclick = () => selectStorySitrep(storyBtn.getAttribute('data-sitrep-story'), { focusMap: true });
+    }
+    for (const siteBtn of el.dossierView.querySelectorAll('[data-sitrep-site]')) {
+      siteBtn.onclick = () => {
+        const key = siteBtn.getAttribute('data-sitrep-site');
+        const site = sitrep.sites.find(s => s.key === key);
+        if (!site) return;
+        if (isFilterActive('site', site.name)) {
+          state.sitrepFilter = null;
+        } else {
+          state.sitrepFilter = { kind: 'site', label: site.name, incidentIds: new Set(site.incidentIds) };
+          state.theater = 'custom';
+          renderTheaterBar();
+          zoomToLonLat(site.lng, site.lat, Math.max(zoomTransform.k, 4.4));
+        }
+        renderTheaterSitrep();
+      };
+    }
+    const allAssets = [...sitrep.assets.air, ...sitrep.assets.strikeAd, ...sitrep.assets.naval, ...sitrep.assets.groundUnits];
+    for (const assetBtn of el.dossierView.querySelectorAll('[data-sitrep-asset]')) {
+      assetBtn.onclick = () => {
+        const key = assetBtn.getAttribute('data-sitrep-asset');
+        const hit = allAssets.find(a => a.key === key);
+        if (!hit) return;
+        state.sitrepFilter = isFilterActive('asset', hit.label)
+          ? null
+          : { kind: 'asset', label: hit.label, incidentIds: new Set(hit.incidentIds) };
+        renderTheaterSitrep();
+      };
+    }
+    for (const tacBtn of el.dossierView.querySelectorAll('[data-sitrep-tactic]')) {
+      tacBtn.onclick = () => {
+        const lbl = tacBtn.getAttribute('data-sitrep-tactic');
+        const hit = sitrep.tactics.find(t => t.label === lbl);
+        if (!hit) return;
+        state.sitrepFilter = isFilterActive('tactic', hit.label)
+          ? null
+          : { kind: 'tactic', label: hit.label, incidentIds: new Set(hit.incidentIds) };
+        renderTheaterSitrep();
+      };
+    }
+    const clearFilterBtn = document.getElementById('clearSitrepFilterBtn');
+    if (clearFilterBtn) {
+      clearFilterBtn.onclick = () => {
+        state.sitrepFilter = null;
+        renderTheaterSitrep();
+      };
+    }
+  }
+
+  function bindDossierModeBar() {
+    for (const btn of el.dossierView.querySelectorAll('[data-dmode]')) {
+      btn.onclick = () => {
+        const mode = btn.getAttribute('data-dmode');
+        const sid = btn.getAttribute('data-dstory');
+        if (mode === 'sitrep' && sid) {
+          selectStorySitrep(sid, { focusMap: false, openDrawer: false });
+        } else {
+          state.dossierMode = 'incident';
+          renderPins();
+          renderRightRail();
+        }
+      };
+    }
+  }
+
   function renderDossier() {
     const act = state.activities.find(a => a.id === state.selectedId);
     if (!act) {
@@ -1571,6 +2138,7 @@
     const countryWatched = countryCode ? Notif.isWatched(state.watchlist, { kind: 'country', code: countryCode }) : false;
     el.dossierView.innerHTML = `
       <div class="dossier-pad">
+        ${renderDossierModeBar(act.storyline?.id, 'incident')}
         <div>
           <div class="dossier-kicker-row">
             <span class="dossier-cat" style="color:${color}">${escapeHtml(act.type || 'Unclassified')}</span>
@@ -1638,6 +2206,7 @@
       </div>
     `;
 
+    bindDossierModeBar();
     document.getElementById('forecastSituation').onclick = () =>
       window.openForecast(Forecast.snapshot(act, state.envelope?.lastFetch, related(act)));
     const linked = document.getElementById('storyForecasts');
@@ -1655,25 +2224,7 @@
     if (copyLinkBtn) {
       copyLinkBtn.onclick = async () => {
         const href = Notif.buildDeepLinkUrl(location.href, act.id);
-        let copied = false;
-        try {
-          if (navigator.clipboard?.writeText) {
-            await navigator.clipboard.writeText(href);
-            copied = true;
-          }
-        } catch { /* fallback below */ }
-        if (!copied) {
-          try {
-            const ta = document.createElement('textarea');
-            ta.value = href;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            copied = document.execCommand('copy');
-            ta.remove();
-          } catch { copied = false; }
-        }
+        const copied = await copyTextToClipboard(href);
         copyLinkBtn.textContent = copied ? 'Copied ✓' : 'Link ready';
         setTimeout(() => { if (copyLinkBtn.isConnected) copyLinkBtn.textContent = 'Copy link'; }, 1800);
       };
@@ -1868,6 +2419,10 @@
     if (state.selectedId && !state.activities.some(a => a.id === state.selectedId)) {
       state.selectedId = (prior && state.activities.find(a => a.storyline?.id === prior.id && a.id === a.storyline.leadId)?.id) || null;
     }
+    if (state.dossierMode === 'sitrep' && !isKineticStoryId(state.selectedStoryId)) {
+      state.dossierMode = 'incident';
+      state.adsbPlotOnMap = false;
+    }
     renderAll();
     if (watchedHits.length) dispatchIncomingAlerts(watchedHits, { isLocal: true });
     resolvePendingDeepLink({ fromSnapshot });
@@ -1887,7 +2442,11 @@
     }
     if (target) {
       state.pendingDeepLink = null;
-      selectSituation(target.id, { focusMap: true, updateUrl: false });
+      if (link.storyId && isKineticStoryId(target.storyline?.id)) {
+        selectStorySitrep(target.storyline.id, { focusMap: true });
+      } else {
+        selectSituation(target.id, { focusMap: true, updateUrl: false });
+      }
       return;
     }
     // If we are only looking at a fallback snapshot while a live backend is configured, wait for live hydration.
@@ -2311,8 +2870,18 @@
     const openStory = e.target.closest('[data-open-story]');
     if (openStory) {
       e.stopPropagation();
+      const targetAct = state.activities.find(a => a.id === openStory.getAttribute('data-open-story'));
       viewMode.value = 'story';
-      selectSituation(openStory.getAttribute('data-open-story'), { focusMap: true });
+      if (targetAct?.storyline?.id && isKineticStoryId(targetAct.storyline.id)) {
+        selectStorySitrep(targetAct.storyline.id, { focusMap: true });
+      } else {
+        selectSituation(openStory.getAttribute('data-open-story'), { focusMap: true });
+      }
+      return;
+    }
+    const sitrepCard = e.target.closest('[data-story-sitrep]');
+    if (sitrepCard) {
+      selectStorySitrep(sitrepCard.getAttribute('data-story-sitrep'), { focusMap: true });
       return;
     }
     const card = e.target.closest('[data-sit]');
@@ -2431,6 +3000,37 @@
   pinsNode.addEventListener('pointerout', e => {
     if (e.target.closest('[data-pin],[data-cluster]')) el.mapTooltip.classList.add('hidden');
   });
+
+  // Plotted Live Military Aircraft Overlay Hover & Click
+  const aircraftNode = aircraftG.node();
+  if (aircraftNode) {
+    const stopAcDrag = e => { if (e.target.closest('[data-aircraft]')) e.stopPropagation(); };
+    aircraftNode.addEventListener('pointerdown', stopAcDrag);
+    aircraftNode.addEventListener('mousedown', stopAcDrag);
+    aircraftNode.addEventListener('click', e => {
+      const acEl = e.target.closest('[data-aircraft]');
+      if (!acEl) return;
+      e.stopPropagation();
+      const hex = acEl.getAttribute('data-aircraft');
+      if (hex) window.open(`https://globe.adsbexchange.com/?icao=${encodeURIComponent(hex)}`, '_blank', 'noopener,noreferrer');
+    });
+    aircraftNode.addEventListener('pointerover', e => {
+      const acEl = e.target.closest('[data-aircraft]');
+      if (!acEl) return;
+      const ac = (aircraftNode._aircraft || []).find(x => x.hex === acEl.getAttribute('data-aircraft'));
+      if (!ac) return;
+      const rect = el.mapStage.getBoundingClientRect();
+      const title = `${ac.callsign} · ${ac.icaoType || 'MIL'} (${ac.role})`;
+      const sub = [ac.operator || ac.desc || 'Military ADS-B', formatAltitude(ac), ac.speedKt != null ? `${ac.speedKt} kt` : null, `${ac.distanceKm} km`].filter(Boolean).join(' · ');
+      el.mapTooltip.innerHTML = `<div class="map-tooltip-title">${escapeHtml(title)}</div><div class="map-tooltip-sub">${escapeHtml(sub)}</div>`;
+      el.mapTooltip.classList.remove('hidden');
+      el.mapTooltip.style.left = `${Math.min(rect.width - 230, Math.max(10, e.clientX - rect.left + 12))}px`;
+      el.mapTooltip.style.top = `${Math.min(rect.height - 64, Math.max(10, e.clientY - rect.top - 12))}px`;
+    });
+    aircraftNode.addEventListener('pointerout', e => {
+      if (e.target.closest('[data-aircraft]')) el.mapTooltip.classList.add('hidden');
+    });
+  }
 
   // Right Rail Tabs & Wire Actions
   el.tabDossier.addEventListener('click', () => { state.rightTab = 'dossier'; renderRightRail(); });

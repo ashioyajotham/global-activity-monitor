@@ -47,6 +47,13 @@ test('API uses public allowlist, CORS allowlist, common envelope, and single-fli
         fetchCrisisImpl: async () => ({ events: [], sources: [] }),
         triageImpl: async () => ({ enabled: false, model: 'test' }),
         embedImpl: async () => ({ enabled: false, model: 'test' }),
+        adsbImpl: {
+            queryTheaterAircraft: async ({ points, radiusKm }) => ({
+                available: true, provider: 'adsb.fi', fetchedAt: time, cached: false, stale: false,
+                radiusKm: Number(radiusKm) || 550, globalMilCount: 1, matchedCount: 1, byRole: { Tanker: 1 },
+                aircraft: [{ hex: 'ae1234', callsign: 'LAGR10', icaoType: 'K35R', role: 'Tanker', lat: points[0].lat, lng: points[0].lng, altFt: 28000, speedKt: 420, track: 90, distanceKm: 12 }],
+            }),
+        },
         fetchGdeltImpl: async () => {
             calls++;
             await new Promise(r => setTimeout(r, 10));
@@ -82,6 +89,14 @@ test('API uses public allowlist, CORS allowlist, common envelope, and single-fli
         for (const filename of ['/.env', '/db.js', '/monitor.db', '/package.json', '/pipeline.js']) {
             assert.equal((await fetch(origin + filename)).status, 404);
         }
+        assert.equal((await fetch(origin + '/api/adsb/mil')).status, 400);
+        assert.equal((await fetch(origin + '/api/adsb/mil?points=999,10')).status, 400);
+        const adsbRes = await fetch(origin + '/api/adsb/mil?points=33.34,44.40&radiusKm=550', { headers: { Origin: 'https://ashioyajotham.github.io' } });
+        assert.equal(adsbRes.status, 200);
+        assert.equal(adsbRes.headers.get('access-control-allow-origin'), 'https://ashioyajotham.github.io');
+        const adsbData = await adsbRes.json();
+        assert.equal(adsbData.available, true);
+        assert.equal(adsbData.aircraft[0].callsign, 'LAGR10');
         time = '2026-09-23T12:25:00Z';
         assert.equal((await (await fetch(origin + '/api/activities')).json()).source, 'stale');
         failed = true;
