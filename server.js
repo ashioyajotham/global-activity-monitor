@@ -217,6 +217,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
 
         const providers = summarizeProviders(latest.health?.sources);
         const lastTriage = latest.health?.triage || { enabled: false };
+        const effectiveNewsHealth = newsHealth.feedDetails ? newsHealth : (latest.health?.news || newsHealth);
         return {
             activities,
             count: activities.length,
@@ -224,7 +225,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
             classifier: lastTriage.enabled ? `hybrid:${lastTriage.model}` : 'rules',
             source,
             lastFetch: latest.recordedAt,
-            health: { ...latest.health, cacheSince, stale, providers, news: newsHealth, triage: lastTriage },
+            health: { ...latest.health, cacheSince, stale, providers, news: effectiveNewsHealth, triage: lastTriage },
         };
     }
 
@@ -391,6 +392,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
             loopP99Ms: Math.round(lag.percentile(99) / 1e6), loopMaxMs: Math.round(lag.max / 1e6) },
         lastFetch: latest.recordedAt,
         providers: summarizeProviders(latest.health?.sources),
+        feedDetails: newsHealth.feedDetails || [],
     }));
     app.get('/api/stats', (_, res) => res.json(db.getStats()));
     app.get('/api/trends', (_, res) => res.json({ pipelineVersion: VERSION, trends: latest.situations.map(s => ({ id: s.id, name: s.name, points: db.getTrend(s.id, 1, now()) })) }));

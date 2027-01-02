@@ -98,7 +98,7 @@ function getTrend(id, days = 7, now = new Date().toISOString()) {
     return db.prepare(`SELECT s.data,r.recorded_at FROM evidence_snapshots s JOIN evidence_runs r ON r.id=s.run_id
         WHERE s.situation_id=? AND julianday(r.recorded_at)>=julianday(?,?) ORDER BY r.id`).all(id, now, `-${days} days`).map(r => {
         const s = JSON.parse(r.data);
-        return { score: s.score, rankScore: s.rankScore ?? s.score, evidenceState: s.evidenceState, status: s.status, recorded_at: r.recorded_at, pipelineVersion: s.pipelineVersion };
+        return { score: s.score, rankScore: s.rankScore ?? s.score, evidenceState: s.evidenceState, sourceDiversity: s.sourceDiversity ?? 1, status: s.status, recorded_at: r.recorded_at, pipelineVersion: s.pipelineVersion };
     });
 }
 

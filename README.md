@@ -21,7 +21,7 @@ GAM runs **100% keyless out of the box** using deterministic ingestion, grammati
 ```mermaid
 flowchart LR
     subgraph Sources["Live OSINT Sources"]
-        RSS["RSS News Wires\n(ETag / Cadence Cached)"]
+        RSS["30 Diversified News & OSINT Feeds\n(Wires · Horn of Africa · Africa · Asia · Europe · Clash Report)"]
         GDELT["GDELT Doc API\n(4 Focused English Themes)"]
         AG["Crisis Agencies\n(USGS · GDACS · NASA EONET)"]
     end
@@ -75,9 +75,10 @@ flowchart LR
    - **Storylines** *(default)*: Groups multi-party conflicts dynamically into **Coalitions**, **Bilateral Fronts**, **Spillover Sub-Theaters**, **Counter-Offensive / Retaliatory Fronts**, and **Non-State Armed Actor Fronts** (`Sudan · RSF`, `Israel · Hezbollah`). Spillover defensive impacts (air-defense interceptions, airspace closures) automatically inherit into their uniquely active parent conflict without hardcoding theaters, while civilian victim nationalities (`"Indian national killed in Dubai"`) and peacekeeping bodies (`UN`, `NATO`) never invent bogus war fronts.
    - **Countries**: Consolidates all developments inside each country grouped cleanly by distinct topic so unrelated local events (e.g. a wildfire vs. a diplomatic summit) stay separable.
    - **Incidents**: Event-first feed with a 3-way scope toggle (**`All`** · **`Standalone`** · **`Sites`**) synced directly with map pins.
-2. **Situation Dossier & Classification Audit**:
-   - Select any map pin or card to inspect severity, verification state (`Confirmed`, `Verified Agency`, `Developing`), 30-day country surge anomaly, coordinates/precision, 7-day sparkline, and supporting primary sources.
-   - Expand **Classification audit** to inspect exact rule vs. model provenance, matched evidence passages, and pin resolution reasoning — or record private local review flags.
+2. **Situation Dossier, OSINT Pivots & Source Provenance**:
+   - Select any map pin or card to inspect severity, verification state (`Confirmed`, `Verified Agency`, `Developing`), **Situation Evolution** (`First seen → Confirmed → Peak → Latest`, plus 30-day country surge when anomalous), 7-day sparkline, and **Supporting Coverage** with independence tags (`Original`, `via Reuters`/`AFP`/`AP`, `Syndicated`, `OSINT`, `Investigative`, `Agency`).
+   - Pinned dossiers include one-click **OSINT Coordinate Pivots** pre-centered on the incident's coordinates: **NASA FIRMS** (24h thermal hotspots), **ADS-B Exchange** (live airspace), **MarineTraffic** (live AIS vessel traffic), **Google Satellite**, and **OpenStreetMap**.
+   - Append `?debug=1` to the URL when troubleshooting to reveal the opt-in **Developer Inspector** (engine provenance, rule vs. Gemini diffs, pin resolution, and local QA flags).
 3. **Watch-Floor Notifications & Deep-Linking**:
    - The top-center alert center surfaces **Confirmed Escalations** (`previousScore → score/10`), **New Critical (`≥ 7.5`) Confirmed/Agency Events**, **Spillover → Counter-Offensive / Retaliatory Front Promotions**, and **Watched Storyline / Country Updates**.
    - **Sound is OFF by default** until armed via the 1-click speaker icon or alert popover (`Sound: On` / `Test Ping`, synthesized via Web Audio with a 15s priority cooldown — zero audio asset downloads).
@@ -130,8 +131,8 @@ Open [http://127.0.0.1:4000](http://127.0.0.1:4000). Live reporting requires out
 
 | Capability | Default (100% Keyless) | Optional Enrichment (Fail-Open) |
 |---|---|---|
-| Discovery | 12 RSS wires (ETag/cadence cached), GDELT Doc, USGS, GDACS, NASA EONET | ReliefWeb with an approved `RELIEFWEB_APPNAME` |
-| Classification | Deterministic English OSINT rules, continuous severity rubric, structured event records | Gemini structured triage (`GEMINI_API_KEY`) cached permanently in SQLite |
+| Discovery | 30 live-verified feeds (Global wires, Investigative/Independent, Horn of Africa, Pan-Africa, Middle East, Asia-Pacific, Europe, Americas, plus Clash Report / Bellingcat / The War Zone), GDELT Doc, USGS, GDACS, NASA EONET | `EXTRA_RSS_FEEDS` custom feeds & optional ReliefWeb (`RELIEFWEB_APPNAME`) |
+| Classification | Deterministic English OSINT rules, continuous severity rubric, structured event records, non-self-confirming OSINT channel guard | Gemini structured triage (`GEMINI_API_KEY`) cached permanently in SQLite |
 | Clustering & Storylines | Stemmed IDF cosine clustering, grammatical directed-role coalition/spillover graph, civilian nationality & org filters | Gemini 256d embeddings (`GEMINI_EMBEDDING_MODEL`) & optional `relations` merge |
 | Geography | Offline 34k GeoNames city gazetteer, Natural Earth country polygons, maritime basins | Google Maps Geocoding (`GOOGLE_MAPS_API_KEY`) cached in SQLite |
 | Alerts & Forecasts | Watch-Floor Notifications (Web Audio chimes, Watchlist, Catch-Up Digest, `?sit=` deep-links) & Personal Brier Forecast Ledger | — *(100% local & keyless)* |

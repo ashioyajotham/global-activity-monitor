@@ -127,6 +127,7 @@
 
   // ── Application State ──────────────────────────────────────────────────────
   const Notif = typeof Notifications !== 'undefined' ? Notifications : window.Notifications;
+  const IS_DEBUG_MODE = new URLSearchParams(location.search).get('debug') === '1';
   const BASE_TITLE = document.title || 'Global Activity Monitor — OSINT Watch Floor';
   const alertCooldown = Notif.createCooldownTracker();
   const state = {
@@ -171,6 +172,7 @@
     telemetryPopover: document.getElementById('telemetryPopover'),
     telVersion: document.getElementById('telVersion'),
     telemetryBody: document.getElementById('telemetryBody'),
+    telemetrySources: document.getElementById('telemetrySources'),
     alertBtn: document.getElementById('alertBtn'),
     soundQuickBtn: document.getElementById('soundQuickBtn'),
     alertCount: document.getElementById('alertCount'),
@@ -456,17 +458,67 @@
     el.telemetryBody.innerHTML = `
       <dt>Transport</dt><dd>${escapeHtml(transportStr)}</dd>
       <dt>Last Scan</dt><dd>${escapeHtml(relativeTime(env?.lastFetch))} ago</dd>
-      <dt>RSS Feeds</dt><dd>${escapeHtml(rssStr)}</dd>
+      <dt>News &amp; OSINT</dt><dd>${escapeHtml(rssStr)}</dd>
       <dt>Crisis Agencies</dt><dd>${escapeHtml(crisisStr)}</dd>
-      <dt>GDELT GKG</dt><dd>${escapeHtml(gdeltStr)}</dd>
+      <dt>GDELT Doc</dt><dd>${escapeHtml(gdeltStr)}</dd>
       ${env?.health?.cacheSince ? `<dt>Cache tracked since</dt><dd>${escapeHtml(env.health.cacheSince)}</dd>` : ''}
       <dt>Classifier</dt><dd>${escapeHtml(classifierStr)}</dd>
-      ${auditTelemetry(env?.health?.audit, triage)}
+      ${IS_DEBUG_MODE ? auditTelemetry(env?.health?.audit, triage) : ''}
       <dt>Situations</dt><dd>${state.activities.length} total</dd>
     `;
+    renderTelemetrySources(env);
 
     // Top-Center Escalation Ticker, Watchlist Chips, Catch-Up Digest & Popover
     renderAlertCenter();
+  }
+
+  function renderTelemetrySources(env) {
+    if (!el.telemetrySources) return;
+    const feeds = Array.isArray(env?.health?.news?.feedDetails) ? env.health.news.feedDetails : [];
+    const rawSources = Array.isArray(env?.health?.sources) ? env.health.sources : [];
+    const agencies = rawSources.filter(s => s.id?.startsWith('crisis:')).map(s => ({
+      name: s.id.replace(/^crisis:/, '').toUpperCase(),
+      region: 'Crisis Agencies',
+      kind: 'agency',
+      status: s.status || 'ok',
+      count: s.count ?? 0,
+    }));
+    const gdelt = rawSources.filter(s => s.id?.startsWith('doc:') || s.id?.startsWith('geo:')).map(s => ({
+      name: s.id.replace(/^(?:doc|geo):/, 'GDELT '),
+      region: 'Open-Web Discovery',
+      kind: 'web',
+      status: s.status || 'ok',
+      count: s.count ?? 0,
+    }));
+    const all = [...feeds, ...agencies, ...gdelt];
+    if (!all.length) { el.telemetrySources.innerHTML = ''; return; }
+    const okN = all.filter(s => ['ok', 'not-modified', 'cached-cadence'].includes(s.status)).length;
+    const byRegion = new Map();
+    for (const s of all) {
+      const reg = s.region || 'Other';
+      if (!byRegion.has(reg)) byRegion.set(reg, []);
+      byRegion.get(reg).push(s);
+    }
+    const wasOpen = el.telemetrySources.querySelector('details')?.open;
+    el.telemetrySources.innerHTML = `
+      <details class="telemetry-sources" ${wasOpen ? 'open' : ''}>
+        <summary>Active Sources (${okN}/${all.length} OK)</summary>
+        <div class="telemetry-source-groups">
+          ${[...byRegion.entries()].map(([reg, list]) => `
+            <div class="tel-src-group">
+              <div class="tel-src-region">${escapeHtml(reg)}</div>
+              ${list.map(s => {
+                const dot = ['ok', 'not-modified', 'cached-cadence'].includes(s.status) ? 'ok'
+                  : s.status === 'cached-fallback' || s.status === 'rate-limited' ? 'warn' : 'fail';
+                const countStr = s.status === 'failed' ? 'err' : s.status === 'rate-limited' ? '429' : String(s.count ?? 0);
+                return `<div class="tel-src-row">
+                  <span class="tel-src-name"><i class="tel-dot ${dot}"></i>${escapeHtml(s.name)}</span>
+                  <span class="tel-src-meta">${s.kind === 'osint' ? '<em class="tel-osint">OSINT</em> ' : ''}${escapeHtml(countStr)}</span>
+                </div>`;
+              }).join('')}
+            </div>`).join('')}
+        </div>
+      </details>`;
   }
 
   function getAllAlerts() {
@@ -1278,53 +1330,152 @@
     return rows.join('');
   }
 
-  const feedbackPrefix = 'gam:review:v1:';
-  const reviewLabels = ['False positive', 'Wrong location', 'Wrong category', 'Severity too high', 'Duplicate', 'Missing context'];
-  function eventDetails(event) {
-    if (!event) return '';
-    const fields = ['temporality', 'assertion', 'development', 'impact'];
-    const lines = fields.map(field => {
-      const evidence = event.evidence?.find(e => e.field === field);
-      const quote = evidence ? `<small>${escapeHtml(evidence.source)} · ${escapeHtml(evidence.origin)} · “${escapeHtml(evidence.text)}”</small>` : '';
-      return `<dt>${field}</dt><dd>${escapeHtml(event[field] || 'unknown')}${quote}</dd>`;
-    });
-    return `<dl class="event-fields">${lines.join('')}</dl>`;
+  function buildOsintPivots(act) {
+    if (!act || !Number.isFinite(act.lat) || !Number.isFinite(act.lng)) return [];
+    const lat = Number(act.lat), lng = Number(act.lng);
+    const site = isSiteSpecific(act);
+    const maritime = act.locationPrecision === 'maritime-theater';
+    const firmsZ = site ? 9 : 6;
+    const adsbZ = site ? 8 : 6;
+    const marineZ = maritime ? 7 : site ? 10 : 6;
+    const satZ = site ? 13 : 7;
+    const osmZ = site ? 11 : 6;
+    return [
+      { label: 'NASA FIRMS', title: '24h satellite thermal hotspots (strikes, blasts, fires)', url: `https://firms.modaps.eosdis.nasa.gov/map/#d:24hrs;@${lng.toFixed(3)},${lat.toFixed(3)},${firmsZ}.00z` },
+      { label: 'ADS-B', title: 'Live airspace & military/diversion flights', url: `https://globe.adsbexchange.com/?lat=${lat.toFixed(4)}&lon=${lng.toFixed(4)}&zoom=${adsbZ}` },
+      { label: 'MarineTraffic', title: 'Live AIS vessel & chokepoint traffic', url: `https://www.marinetraffic.com/en/ais/home/centerx:${lng.toFixed(4)}/centery:${lat.toFixed(4)}/zoom:${marineZ}` },
+      { label: 'Google Sat', title: 'Satellite imagery at coordinates', url: `https://www.google.com/maps/@${lat.toFixed(4)},${lng.toFixed(4)},${satZ}z/data=!3m1!1e3` },
+      { label: 'OSM Map', title: 'OpenStreetMap terrain & infrastructure', url: `https://www.openstreetmap.org/?mlat=${lat.toFixed(4)}&mlon=${lng.toFixed(4)}#map=${osmZ}/${lat.toFixed(4)}/${lng.toFixed(4)}` },
+    ];
   }
 
-  function reviewPanel(act, articles) {
+  function buildEvolutionMilestones(act, points = []) {
+    const milestones = [];
+    const pts = Array.isArray(points) ? points.filter(p => p && p.recorded_at) : [];
+    const isSensor = act.confidence === 'authoritative';
+    if (pts.length >= 2) {
+      const first = pts[0];
+      const latest = pts[pts.length - 1];
+      milestones.push({
+        label: 'First seen',
+        detail: `${Number(first.score || act.score || 0).toFixed(1)}/10`,
+        age: `${relativeTime(first.recorded_at)} ago`,
+        tone: 'base',
+      });
+      const firstConf = pts.find(p => p.evidenceState === 'confirmed');
+      if (firstConf && firstConf !== first) {
+        const origins = firstConf.sourceDiversity || act.sourceDiversity || 2;
+        milestones.push({
+          label: isSensor ? 'Verified agency' : 'Confirmed',
+          detail: isSensor ? 'Sensor feed' : `${origins} origins`,
+          age: `${relativeTime(firstConf.recorded_at)} ago`,
+          tone: 'conf',
+        });
+      }
+      let peak = first;
+      for (const p of pts) if ((Number(p.score) || 0) > (Number(peak.score) || 0)) peak = p;
+      if ((Number(peak.score) || 0) - (Number(first.score) || 0) >= 0.5 && peak !== latest) {
+        milestones.push({
+          label: 'Peak',
+          detail: `${Number(peak.score).toFixed(1)}/10`,
+          age: `${relativeTime(peak.recorded_at)} ago`,
+          tone: 'peak',
+        });
+      }
+      milestones.push({
+        label: 'Latest',
+        detail: `${Number(act.score ?? latest.score ?? 0).toFixed(1)}/10 · ${act.evidenceState === 'confirmed' ? (isSensor ? 'Agency' : `${act.sourceDiversity || 2} origins`) : 'Developing'}`,
+        age: `${relativeTime(act.newestEvidenceAt || latest.recorded_at)} ago`,
+        tone: 'now',
+      });
+      return milestones;
+    }
+
+    const dated = (act.topArticles || []).map(a => a.publishedAt).filter(Boolean).sort();
+    const earliestAt = dated[0] || act.newestEvidenceAt || act.lastChecked;
+    const latestAt = act.newestEvidenceAt || dated.at(-1) || act.lastChecked;
+    milestones.push({
+      label: 'First reported',
+      detail: act.score != null ? `${Number(act.score).toFixed(1)}/10` : '—',
+      age: earliestAt ? `${relativeTime(earliestAt)} ago` : '—',
+      tone: 'base',
+    });
+    milestones.push({
+      label: isSensor ? 'Verified agency' : act.evidenceState === 'confirmed' ? 'Confirmed' : 'Developing',
+      detail: isSensor ? 'Authoritative feed' : `${act.sourceDiversity || 1} independent origin${(act.sourceDiversity || 1) === 1 ? '' : 's'}`,
+      age: latestAt ? `${relativeTime(latestAt)} ago` : '—',
+      tone: act.evidenceState === 'confirmed' ? 'conf' : 'now',
+    });
+    return milestones;
+  }
+
+  function renderEvolutionHtml(act, points = []) {
+    const milestones = buildEvolutionMilestones(act, points);
+    const surge = Number(act.signalBreakdown?.surgeRatio) || 0;
+    const surgeHtml = surge >= 1.8
+      ? `<span class="evo-surge ${act.signalBreakdown?.isAnomalous ? 'is-hot' : ''}">⚡ ${surge.toFixed(1)}× 30d country surge</span>`
+      : '';
+    return `
+      <div class="evolution-box">
+        <div class="evo-head">
+          <span class="section-label" style="margin:0">Situation Evolution</span>
+          ${surgeHtml}
+        </div>
+        <ol class="evo-list">
+          ${milestones.map(m => `
+            <li class="evo-step evo-${m.tone}">
+              <span class="evo-label">${escapeHtml(m.label)}</span>
+              <span class="evo-detail">${escapeHtml(m.detail)}</span>
+              <span class="evo-age">${escapeHtml(m.age)}</span>
+            </li>`).join('')}
+        </ol>
+      </div>`;
+  }
+
+  function coverageTagHtml(a) {
+    if (a.sourceKind === 'agency') return '<span class="cov-tag tag-agency">Agency</span>';
+    if (a.sourceKind === 'osint') return '<span class="cov-tag tag-osint">OSINT</span>';
+    if (a.wireAgency) return `<span class="cov-tag tag-wire">via ${escapeHtml(a.wireAgency)}</span>`;
+    if (a.syndicated) return '<span class="cov-tag tag-syn">Syndicated</span>';
+    if (a.sourceKind === 'investigative') return '<span class="cov-tag tag-inv">Investigative</span>';
+    return '<span class="cov-tag tag-orig">Original</span>';
+  }
+
+  const feedbackPrefix = 'gam:review:v1:';
+  const reviewLabels = ['False positive', 'Wrong location', 'Wrong category', 'Severity too high', 'Duplicate', 'Missing context'];
+
+  function debugInspectorPanel(act, articles) {
+    if (!IS_DEBUG_MODE) return '';
     const key = feedbackPrefix + act.id;
     let label = '';
     try { label = JSON.parse(localStorage.getItem(key))?.label || ''; } catch {}
-    const entries = articles.map(a => {
-      const audit = a.audit;
-      if (!audit) return '';
+    const rows = articles.map(a => {
+      const audit = a.audit || {};
       const c = a.classification || {};
-      const reason = (c.reasons || []).join(' · ').replaceAll('-', ' ');
-      const quote = (act.explanation?.evidence || []).find(e => e.articleId === a.id);
-      const phrase = audit.engine === 'rules' ? quote?.matched : quote?.text;
-      return `<section class="audit-item">
-        <div class="coverage-head"><span>${escapeHtml(a.source)}</span><span>${escapeHtml(audit.engine.toUpperCase())} · ${escapeHtml(c.score ?? '—')}/10</span></div>
-        <strong>${escapeHtml(a.title)}</strong>
-        <div>${escapeHtml(c.category)} · ${escapeHtml(audit.route)}</div>
-        ${phrase ? `<blockquote>${escapeHtml(phrase)}</blockquote>` : ''}
-        <div>${escapeHtml(reason)}</div>
-        ${eventDetails(c.event)}
-        <div>Pin · ${escapeHtml([audit.place, audit.locationSource, audit.precision, audit.locationReason].filter(Boolean).join(' · '))}</div>
-        ${audit.gemini ? `<div class="${audit.rules !== audit.gemini ? 'audit-diff' : ''}">Rules · ${escapeHtml(audit.rules)}<br>Gemini (${escapeHtml(audit.modelRoute)}) · ${escapeHtml(audit.gemini)}</div>` : ''}
-      </section>`;
+      const diff = audit.gemini && audit.rules !== audit.gemini;
+      return `<div class="debug-row">
+        <div class="debug-row-head"><span>${escapeHtml(a.source || a.publisher)}</span><span>${escapeHtml((audit.engine || 'rules').toUpperCase())} · ${escapeHtml(c.score ?? '—')}/10</span></div>
+        <div class="debug-row-meta">${escapeHtml([c.category, audit.route, a.sourceKind, a.origin ? 'origin:' + a.origin : ''].filter(Boolean).join(' · '))}</div>
+        <div class="debug-row-meta">Pin: ${escapeHtml([audit.place, audit.locationSource, audit.precision, audit.locationReason].filter(Boolean).join(' · ') || 'unpinned')}</div>
+        ${audit.gemini ? `<div class="debug-row-meta ${diff ? 'audit-diff' : ''}">Rules: ${escapeHtml(audit.rules)} | Gemini: ${escapeHtml(audit.gemini)}</div>` : ''}
+      </div>`;
     }).join('');
-    return `<details class="audit-panel" ${state.auditOpen === act.id ? 'open' : ''}>
-      <summary>Classification audit</summary>
-      ${entries || '<p>Audit unavailable for this snapshot.</p>'}
-      <label for="auditLabel">Private review</label>
+    return `<details class="debug-panel" ${state.auditOpen === act.id ? 'open' : ''}>
+      <summary>Developer Inspector (?debug=1)</summary>
+      <div class="debug-meta">ID: ${escapeHtml(act.id)} · Version: ${escapeHtml(act.pipelineVersion || '—')} · Rank: ${escapeHtml(act.rankScore ?? '—')}</div>
+      ${rows || '<p class="mono-muted">No audit telemetry in this snapshot.</p>'}
+      <label for="auditLabel">Local QA Flag</label>
       <select id="auditLabel"><option value="">No flag</option>${reviewLabels.map(v => `<option ${v === label ? 'selected' : ''}>${v}</option>`).join('')}</select>
-      <p id="auditNote" role="status">Saved only in this browser. Choose No flag to remove.</p>
-      <button type="button" class="icon-pill" id="exportReview">Export local flags</button>
+      <div class="debug-foot">
+        <span id="auditNote" role="status">Saved locally only.</span>
+        <button type="button" class="mini-btn" id="exportReview">Export flags</button>
+      </div>
     </details>`;
   }
 
-  function bindReview(act) {
-    const panel = el.dossierView.querySelector('.audit-panel');
+  function bindDebugInspector(act) {
+    const panel = el.dossierView.querySelector('.debug-panel');
+    if (!panel) return;
     panel.ontoggle = () => {
       if (panel.isConnected) state.auditOpen = panel.open ? act.id : null;
     };
@@ -1337,28 +1488,28 @@
         else localStorage.setItem(key, JSON.stringify({
           label, id: act.id, reviewedAt: new Date().toISOString(), version: act.pipelineVersion,
           headline: act.headline, region: act.region, score: act.score, category: act.type,
-          sources: (act.topArticles || []).map(a => ({ id: a.id, title: a.title, audit: a.audit, event: a.classification?.event })),
+          sources: (act.topArticles || []).map(a => ({ id: a.id, title: a.title, audit: a.audit })),
         }));
-        note.textContent = label ? 'Saved in this browser only.' : 'Flag removed.';
-      } catch { note.textContent = 'Unable to save. Check browser storage.'; }
+        note.textContent = label ? 'Saved locally.' : 'Flag removed.';
+      } catch { note.textContent = 'Storage unavailable.'; }
     };
     panel.querySelector('#exportReview').onclick = () => {
       try {
         const rows = Object.keys(localStorage).filter(k => k.startsWith(feedbackPrefix)).map(k => JSON.parse(localStorage.getItem(k)));
-        if (!rows.length) { note.textContent = 'No flags saved yet.'; return; }
+        if (!rows.length) { note.textContent = 'No flags saved.'; return; }
         const link = document.createElement('a');
         link.href = URL.createObjectURL(new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' }));
         link.download = 'gam-reviews.json';
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-      } catch { note.textContent = 'Unable to export browser storage.'; }
+      } catch { note.textContent = 'Export unavailable.'; }
     };
   }
 
   function renderDossier() {
     const act = state.activities.find(a => a.id === state.selectedId);
     if (!act) {
-      el.dossierView.innerHTML = '<div class="empty-state">Select any map marker or situation card on the left to inspect its OSINT dossier, signal math, and supporting coverage.</div>';
+      el.dossierView.innerHTML = '<div class="empty-state">Select any map marker or situation card on the left to inspect its OSINT dossier, coordinate pivots, and supporting coverage.</div>';
       return;
     }
 
@@ -1368,6 +1519,7 @@
     const sig = act.signalBreakdown || {};
     const precLabel = PRECISION_LABELS[act.locationPrecision] || act.locationPrecision || 'Unknown';
     const hasCoords = Number.isFinite(act.lat) && Number.isFinite(act.lng);
+    const pivots = buildOsintPivots(act);
     const verBadge = isSensor
       ? '◆ Verified Agency'
       : isDev
@@ -1385,7 +1537,8 @@
     const highlights = (act.highlights || []).map(h => `<span class="signal-chip">${escapeHtml(h)}</span>`).join('');
     const parties = (act.parties || []).map(p => `<span class="actor-chip">${escapeHtml(p)}</span>`).join('');
     const articles = act.topArticles || [];
-    const driver = articles.find(a => a.id === act.scoreBasis?.id);
+    const originsN = act.sourceDiversity || 1;
+    const cachedPts = state.trendCache.get(act.id) || [];
 
     const dossierGeo = formatGeoBadge(act);
     const countryCode = act.theater?.code || null;
@@ -1415,13 +1568,18 @@
           </div>
         </div>
 
-        ${driver ? `<details class="audit-item">
-          <summary>Why ${Number(act.score).toFixed(1)}/10? · ${escapeHtml(driver.classification?.engine)}</summary>
-          <p>Highest eligible severity · ${Number(act.scoreBasis.ties)} report(s) at this level. This is a provisional impact rating, not a probability.</p>
-          <a href="${escapeHtml(safeUrl(driver.url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(driver.title)}</a>
-          <p>${escapeHtml([driver.classification?.model, ...(driver.classification?.reasons || [])].filter(Boolean).join(' · '))}</p>
-        </details>` : ''}
         <div class="dossier-brief">${escapeHtml(act.brief || act.description || act.headline || 'No summary available.')}</div>
+
+        ${pivots.length ? `
+          <div class="osint-pivots-box">
+            <div class="osint-pivots-head">
+              <span class="section-label" style="margin:0">OSINT Coordinate Pivots</span>
+              <span class="mono-muted">${escapeHtml(formatCoords(act.lat, act.lng))}</span>
+            </div>
+            <div class="osint-pivots">
+              ${pivots.map(pv => `<a class="pivot-link" href="${escapeHtml(pv.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(pv.title)}">${escapeHtml(pv.label)} ↗</a>`).join('')}
+            </div>
+          </div>` : ''}
 
         ${(highlights || parties) ? `
           <div>
@@ -1429,29 +1587,19 @@
             <div class="chip-wrap">${highlights}${parties}</div>
           </div>` : ''}
 
-        <div>
-          <div class="section-label">Signal &amp; Verification</div>
-          <dl class="signal-table">
-            <dt>Composite Signal</dt><dd>${sig.rawSignal != null ? Number(sig.rawSignal).toFixed(2) : (act.rankScore ?? '—')}</dd>
-            <dt>Decay Half-Life</dt><dd>${sig.halfLifeHours || 8}h (${sig.recencyFactor != null ? Math.round(sig.recencyFactor * 100) + '% fresh' : '—'})</dd>
-            <dt>30d Country Surge</dt><dd>${sig.surgeRatio > 0 ? Number(sig.surgeRatio).toFixed(2) + '× baseline' : 'N/A'}</dd>
-            <dt>Coordinates</dt><dd>${escapeHtml(formatCoords(act.lat, act.lng))}</dd>
-            <dt>Latest Evidence</dt><dd>${escapeHtml(relativeTime(act.newestEvidenceAt || act.lastChecked))} ago</dd>
-          </dl>
-        </div>
+        <div id="dossierEvolutionSlot">${renderEvolutionHtml(act, cachedPts)}</div>
+        <div id="dossierTrendSlot"></div>
 
         <button class="icon-pill" type="button" id="forecastSituation">Forecast this</button>
         ${storyPanel(act)}
-        ${reviewPanel(act, articles)}
-        <div id="dossierTrendSlot"></div>
 
         <div>
-          <div class="section-label">Supporting Coverage (${articles.length})</div>
+          <div class="section-label">Supporting Coverage (${articles.length} · ${originsN} independent origin${originsN === 1 ? '' : 's'})</div>
           <div class="coverage-list">
             ${articles.length ? articles.map(a => `
-              <a class="coverage-card" href="${escapeHtml(safeUrl(a.url))}" target="_blank" rel="noopener noreferrer">
+              <a class="coverage-card ${a.syndicated ? 'is-syndicated' : ''}" href="${escapeHtml(safeUrl(a.url))}" target="_blank" rel="noopener noreferrer">
                 <div class="coverage-head">
-                  <span>${escapeHtml(a.source || 'Source')}</span>
+                  <span class="coverage-src-wrap"><span>${escapeHtml(a.source || 'Source')}</span>${coverageTagHtml(a)}</span>
                   <span>${escapeHtml(relativeTime(a.publishedAt))} ago ↗</span>
                 </div>
                 <div class="coverage-title">${escapeHtml(a.title || '')}</div>
@@ -1460,6 +1608,7 @@
             `).join('') : '<div class="empty-state">No linked articles.</div>'}
           </div>
         </div>
+        ${debugInspectorPanel(act, articles)}
       </div>
     `;
 
@@ -1503,7 +1652,7 @@
         setTimeout(() => { if (copyLinkBtn.isConnected) copyLinkBtn.textContent = 'Copy link'; }, 1800);
       };
     }
-    bindReview(act);
+    bindDebugInspector(act);
     const centerBtn = document.getElementById('centerPinBtn');
     if (centerBtn && hasCoords) {
       centerBtn.addEventListener('click', () => {
@@ -1514,8 +1663,7 @@
     }
 
     // Render cached sparkline immediately if already loaded (zero flash)
-    const cached = state.trendCache.get(act.id);
-    if (cached && cached.length >= 2) mountTrendSparkline(cached, color);
+    if (cachedPts.length >= 2) mountTrendSparkline(cachedPts, color);
   }
 
   function mountTrendSparkline(points, color) {
@@ -1551,6 +1699,8 @@
       const pts = Array.isArray(data.trend) ? data.trend : [];
       state.trendCache.set(act.id, pts);
       if (state.selectedId === act.id && pts.length >= 2) {
+        const evoSlot = document.getElementById('dossierEvolutionSlot');
+        if (evoSlot) evoSlot.innerHTML = renderEvolutionHtml(act, pts);
         mountTrendSparkline(pts, sevColor(act.score));
       }
     } catch { /* silent fail-open */ }

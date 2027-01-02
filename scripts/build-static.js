@@ -43,7 +43,16 @@ async function collectData(timestamp) {
             { title: 'Dozens killed in attacks in Nigerian plateau, local group says', snippet: 'Violence has spread across at least 11 villages in Plateau State.', link: 'https://bbc.co.uk/p2', source: 'BBC World', pubDate: timestamp, language: 'English' },
         ];
         return {
-            newsResult: { items, health: { status: 'ok', success: 2, failed: 0, errors: [] } },
+            newsResult: {
+                items,
+                health: {
+                    status: 'ok', success: 2, failed: 0, errors: [],
+                    feedDetails: [
+                        { name: 'BBC World', region: 'Global', kind: 'wire', status: 'ok', count: 1, intervalMin: 5 },
+                        { name: 'DW News', region: 'Global', kind: 'wire', status: 'ok', count: 1, intervalMin: 5 },
+                    ],
+                },
+            },
             crisisResult: { events: [], sources: [{ id: 'crisis:usgs', status: 'ok', count: 0 }] },
             gdeltResult: { events: [], sources: [{ id: 'doc:armed-conflict', status: 'ok', count: 0 }], providerResponses: [] },
         };
@@ -161,7 +170,7 @@ async function main() {
         fs.writeFileSync(path.join(DIST, 'data', 'activities.json'), JSON.stringify(activitiesPayload));
         fs.writeFileSync(path.join(DIST, 'data', 'news.json'), JSON.stringify({ news: rankedNews, health: newsResult.health, lastFetch: timestamp }));
         fs.writeFileSync(path.join(DIST, 'data', 'escalations.json'), JSON.stringify({ escalations }));
-        fs.writeFileSync(path.join(DIST, 'data', 'health.json'), JSON.stringify({ status: 'snapshot', pipelineVersion: VERSION, lastFetch: timestamp, providers, audit: result.audit, triage: triageStats }));
+        fs.writeFileSync(path.join(DIST, 'data', 'health.json'), JSON.stringify({ status: 'snapshot', pipelineVersion: VERSION, lastFetch: timestamp, providers, feedDetails: newsResult.health.feedDetails || [], audit: result.audit, triage: triageStats }));
 
         console.log(`[build-static] Built dist/ (${result.situations.length} situations, ${rankedNews.length} news items, MONITOR_API_URL=${apiUrl || '<snapshot-mode>'})`);
     } finally {

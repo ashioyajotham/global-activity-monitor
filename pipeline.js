@@ -260,7 +260,8 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
     const snippet = stripLeadingTitle(title, clean(raw.snippet));
     const url = canonicalUrl(raw.url || raw.link);
     let publisher = 'unknown';
-    if (url) publisher = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+    if (raw._sourceDomain) publisher = String(raw._sourceDomain).toLowerCase().replace(/^www\./, '');
+    else if (url) publisher = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
     const allCountries = extractCountries(`${title} ${snippet}`);
     const frame = extractEventFrame(title, snippet, allCountries);
     const candidate = frame.place;
@@ -359,6 +360,8 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
         observedAt: validDate(raw.observedAt) || now,
         ingestedAt: now,
         provenance: [authoritative ? (raw._provider || 'agency') : raw._isGdelt ? 'gdelt-geo' : raw._isDoc ? 'gdelt-doc' : 'rss'],
+        sourceKind: authoritative ? 'agency' : (raw._sourceKind || (raw._isDoc || raw._isGdelt ? 'web' : 'regional')),
+        sourceRegion: raw._sourceRegion || null,
         retrievalThemes: raw._themeId ? [raw._themeId] : [],
         categories,
         geoOnly: !!raw._isGdelt,
@@ -688,8 +691,10 @@ function deduplicate(raw, now) {
         if (wireMatch) {
             const w = wireMatch[0].toLowerCase();
             a.origin = w.includes('reuters') ? 'reuters' : w.includes('afp') || w.includes('france') ? 'afp' : 'associatedpress';
+            a.wireAgency = w.includes('reuters') ? 'Reuters' : w.includes('afp') || w.includes('france') ? 'AFP' : 'AP';
         } else {
             a.origin = publisherGroup(a.publisher);
+            a.wireAgency = null;
         }
     }
     return articles;
@@ -1126,9 +1131,12 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
         }
         const hasAuthoritative = eligible.some(a => a.authoritative);
         const proposed = Number(Math.max(0, ...eligible.map(a => a.classification.score || 0)).toFixed(1));
-        // Any independent relevant report in the cluster corroborates the situation (continuous scores won't un-confirm!)
+        // Any independent relevant report in the cluster corroborates the situation (continuous scores won't un-confirm!).
+        // Social OSINT channels (e.g. Telegram) can surface Developing early warnings immediately, but confirmation
+        // requires at least one standard reporting outlet (wire, regional, investigative, web) or an agency sensor.
         const supporting = independent.filter(a => (a.classification.score || 0) > 0);
-        const corroborated = proposed > 0 && supporting.length >= 2;
+        const hasStandardOrigin = supporting.some(a => a.sourceKind !== 'osint');
+        const corroborated = proposed > 0 && supporting.length >= 2 && hasStandardOrigin;
         const confirmed = proposed > 0 && (corroborated || hasAuthoritative) && !!representative.location;
         const score = proposed || null;
         const drivers = eligible.filter(a => score && a.classification.score === score)
@@ -1210,18 +1218,35 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
             ...(relations.length ? { relations } : {}),
             region: representative.location?.name || (representative.participants.length === 1
                 ? lookupCountry(representative.participants[0]).name + ' mentioned · site unverified' : 'Location unverified'),
-            topArticles: group.map(a => {
-                const snippet = a.snippet && similarity(a.snippet, a.title) < 0.80 && similarity(a.snippet, brief) < 0.85
-                    ? trimExcerpt(a.snippet, 0, 240) : '';
-                const dedupedEvidence = (a.classification.evidence || []).filter(e =>
-                    similarity(e.text, a.title) < 0.85 && (!snippet || similarity(e.text, snippet) < 0.80) && similarity(e.text, brief) < 0.80
-                );
-                return {
-                    id: a.id, title: a.title, snippet, url: a.url, source: a.publisher, publishedAt: a.publishedAt,
-                    audit: a.audit,
-                    classification: { ...a.classification, evidence: dedupedEvidence }, provenance: a.provenance,
-                };
-            }),
+            topArticles: (() => {
+                const seenOrigins = new Set();
+                const seenStories = new Set();
+                return group.map(a => {
+                    const snippet = a.snippet && similarity(a.snippet, a.title) < 0.80 && similarity(a.snippet, brief) < 0.85
+                        ? trimExcerpt(a.snippet, 0, 240) : '';
+                    const dedupedEvidence = (a.classification.evidence || []).filter(e =>
+                        similarity(e.text, a.title) < 0.85 && (!snippet || similarity(e.text, snippet) < 0.80) && similarity(e.text, brief) < 0.80
+                    );
+                    const syndicated = Boolean(
+                        a.origin && a.origin !== 'unknown' && (seenOrigins.has(a.origin) || (a.storyId && seenStories.has(a.storyId)))
+                    );
+                    if (a.origin && a.origin !== 'unknown') seenOrigins.add(a.origin);
+                    if (a.storyId) seenStories.add(a.storyId);
+                    return {
+                        id: a.id, title: a.title, snippet, url: a.url,
+                        source: a.source || a.publisher,
+                        publisher: a.publisher,
+                        publishedAt: a.publishedAt,
+                        origin: a.origin || a.publisher,
+                        wireAgency: a.wireAgency || null,
+                        syndicated,
+                        sourceKind: a.sourceKind || (a.authoritative ? 'agency' : 'regional'),
+                        audit: a.audit,
+                        classification: { ...a.classification, evidence: dedupedEvidence },
+                        provenance: a.provenance,
+                    };
+                });
+            })(),
             explanation: {
                 rubric: VERSION,
                 provisional: !hasAuthoritative,
