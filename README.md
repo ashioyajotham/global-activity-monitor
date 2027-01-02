@@ -1,6 +1,6 @@
 # Global Activity Monitor
 
-**An open-source intelligence (OSINT) watch floor for tracking geopolitical events, crises, and evolving conflict theaters as they unfold — 100% keyless by default.** Created by [Victor Jotham Ashioya](https://github.com/ashioyajotham).
+**An open-source intelligence (OSINT) watch floor for tracking geopolitical events, crises, and evolving conflict theaters as they unfold — 100% keyless by default.**
 
 [Open the monitor](https://ashioyajotham.github.io/global-activity-monitor/) · [Read a dossier](docs/guide.md) · [Deploy your own](docs/operations.md) · [Evaluate GAM](evaluation/README.md)
 
