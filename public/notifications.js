@@ -11,14 +11,24 @@ const Notifications = (() => {
 
   const DEFAULT_PREFS = Object.freeze({
     soundEnabled: false,    // Always OFF until user explicitly arms audio
+    volume: 0.75,           // Adjustable chime volume [0.2, 1.0]
     desktopEnabled: false,  // Independent mute switch alongside Notification.permission
+    desktopMode: 'always',  // 'always' | 'background'
     scope: 'all',           // 'all' | 'critical' | 'watched'
-    forecastPings: true,    // Soft chime on Ask GAM matches when soundEnabled is ON
+    forecastPings: true,    // Chime & banner on Forecast matches when armed
   });
 
   const DEFAULT_COOLDOWN_MS = 15000;
+  const ALERT_FRESHNESS_MS = 4 * 60 * 60 * 1000;
+  const SENSOR_ALERT_FRESHNESS_MS = 6 * 60 * 60 * 1000;
   const MAX_LOCAL_ALERTS = 30;
   const MAX_WATCHLIST = 50;
+
+  function clampVolume(raw) {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return DEFAULT_PREFS.volume;
+    return Math.round(Math.max(0.2, Math.min(1.0, n)) * 100) / 100;
+  }
 
   function safeStorageGet(storage, key) {
     try { return storage ? storage.getItem(key) : null; } catch { return null; }
@@ -42,7 +52,9 @@ const Notifications = (() => {
       const parsed = JSON.parse(raw);
       return {
         soundEnabled: Boolean(parsed.soundEnabled),
+        volume: clampVolume(parsed.volume),
         desktopEnabled: Boolean(parsed.desktopEnabled),
+        desktopMode: parsed.desktopMode === 'background' ? 'background' : 'always',
         scope: ['all', 'critical', 'watched'].includes(parsed.scope) ? parsed.scope : 'all',
         forecastPings: parsed.forecastPings !== false,
       };
@@ -54,7 +66,9 @@ const Notifications = (() => {
   function savePrefs(prefs, storage) {
     const clean = {
       soundEnabled: Boolean(prefs?.soundEnabled),
+      volume: clampVolume(prefs?.volume),
       desktopEnabled: Boolean(prefs?.desktopEnabled),
+      desktopMode: prefs?.desktopMode === 'background' ? 'background' : 'always',
       scope: ['all', 'critical', 'watched'].includes(prefs?.scope) ? prefs.scope : 'all',
       forecastPings: prefs?.forecastPings !== false,
     };
@@ -280,11 +294,19 @@ const Notifications = (() => {
     if (!(prevIndex instanceof Map) || prevIndex.size === 0 || !Array.isArray(watchlist) || !watchlist.length) {
       return [];
     }
+    const nowMs = Date.parse(now);
     const alerts = [];
     for (const act of Array.isArray(nextActivities) ? nextActivities : []) {
       if (!act?.id) continue;
       const match = findWatchMatchForActivity(act, watchlist);
       if (!match) continue;
+
+      // Freshness gate: never fire live Watchlist alerts for late-indexed stale articles (> 4h news / > 6h sensor)
+      if (act.newestEvidenceAt && Number.isFinite(nowMs)) {
+        const limitMs = act.confidence === 'authoritative' ? SENSOR_ALERT_FRESHNESS_MS : ALERT_FRESHNESS_MS;
+        const ageMs = nowMs - Date.parse(act.newestEvidenceAt);
+        if (Number.isFinite(ageMs) && ageMs > limitMs) continue;
+      }
 
       const prev = prevIndex.get(act.id);
       const score = Number(act.score) || 0;
@@ -420,24 +442,40 @@ const Notifications = (() => {
     }
   }
 
-  function scheduleTone(ctx, { freq, startOffset, duration, type = 'sine', peakGain = 0.11 }) {
+  function scheduleTone(ctx, { freq, startOffset, duration, type = 'sine', peakGain = 0.34, overtone = true }) {
     const t0 = ctx.currentTime + startOffset;
+    const sustainEnd = t0 + Math.min(0.055, duration * 0.28);
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = type;
     osc.frequency.setValueAtTime(freq, t0);
 
     gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.exponentialRampToValueAtTime(peakGain, t0 + 0.012);
+    gain.gain.exponentialRampToValueAtTime(peakGain, t0 + 0.014);
+    gain.gain.setValueAtTime(peakGain * 0.9, sustainEnd);
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
 
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(t0);
-    osc.stop(t0 + duration + 0.02);
+    osc.stop(t0 + duration + 0.025);
+
+    if (overtone) {
+      const harm = ctx.createOscillator();
+      const hGain = ctx.createGain();
+      harm.type = 'sine';
+      harm.frequency.setValueAtTime(freq * 2, t0);
+      hGain.gain.setValueAtTime(0.0001, t0);
+      hGain.gain.exponentialRampToValueAtTime(peakGain * 0.22, t0 + 0.014);
+      hGain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration * 0.75);
+      harm.connect(hGain);
+      hGain.connect(ctx.destination);
+      harm.start(t0);
+      harm.stop(t0 + duration + 0.02);
+    }
   }
 
-  function playPing(tier = 'soft', { enabled = false, force = false } = {}) {
+  function playPing(tier = 'soft', { enabled = false, force = false, volume = DEFAULT_PREFS.volume } = {}) {
     if (!force && !enabled) return false;
     try {
       const ctx = getAudioContext();
@@ -445,13 +483,18 @@ const Notifications = (() => {
       if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
         ctx.resume().catch(() => {});
       }
+      const vol = clampVolume(volume);
       if (tier === 'urgent') {
-        // Crisp two-tone watch-floor radar chime (A5 -> D6)
-        scheduleTone(ctx, { freq: 880, startOffset: 0, duration: 0.15, type: 'triangle', peakGain: 0.11 });
-        scheduleTone(ctx, { freq: 1174.66, startOffset: 0.12, duration: 0.24, type: 'sine', peakGain: 0.12 });
+        // Crisp two-tone watch-floor escalation radar chime (A5 -> D6)
+        scheduleTone(ctx, { freq: 880, startOffset: 0, duration: 0.19, type: 'triangle', peakGain: 0.36 * vol });
+        scheduleTone(ctx, { freq: 1174.66, startOffset: 0.13, duration: 0.28, type: 'sine', peakGain: 0.42 * vol });
+      } else if (tier === 'forecast') {
+        // Distinct rising fifth forecast chime (E5 -> B5)
+        scheduleTone(ctx, { freq: 659.25, startOffset: 0, duration: 0.16, type: 'sine', peakGain: 0.30 * vol });
+        scheduleTone(ctx, { freq: 987.77, startOffset: 0.11, duration: 0.25, type: 'sine', peakGain: 0.34 * vol });
       } else {
-        // Subtle single sonar ping (E5)
-        scheduleTone(ctx, { freq: 659.25, startOffset: 0, duration: 0.24, type: 'sine', peakGain: 0.095 });
+        // Clear single sonar ping (E5)
+        scheduleTone(ctx, { freq: 659.25, startOffset: 0, duration: 0.26, type: 'sine', peakGain: 0.34 * vol });
       }
       return true;
     } catch {
@@ -459,7 +502,7 @@ const Notifications = (() => {
     }
   }
 
-  // ── Background Tab Title & Dynamic SVG Favicon Badge ───────────────────────
+  // ── Background Tab Title & Cross-Browser (Safari-Safe PNG) Dynamic Favicon ─
   function formatTabTitle(baseTitle, unreadCount = 0) {
     const cleanBase = String(baseTitle || 'Global Activity Monitor — OSINT Watch Floor');
     const n = Number(unreadCount) || 0;
@@ -480,6 +523,190 @@ const Notifications = (() => {
       + badgeMarkup
       + `</svg>`;
     return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  }
+
+  function buildFaviconPngDataUri({ unreadCount = 0, urgent = false } = {}) {
+    if (typeof document === 'undefined') return buildFaviconDataUri({ unreadCount, urgent });
+    try {
+      const size = 64;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return buildFaviconDataUri({ unreadCount, urgent });
+      const r = 14;
+      ctx.fillStyle = '#0d1015';
+      ctx.beginPath();
+      ctx.moveTo(r, 0);
+      ctx.lineTo(size - r, 0);
+      ctx.quadraticCurveTo(size, 0, size, r);
+      ctx.lineTo(size, size - r);
+      ctx.quadraticCurveTo(size, size, size - r, size);
+      ctx.lineTo(r, size);
+      ctx.quadraticCurveTo(0, size, 0, size - r);
+      ctx.lineTo(0, r);
+      ctx.quadraticCurveTo(0, 0, r, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#2d384b';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.arc(32, 32, 21, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.58)';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(32, 32, 11, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#22c55e';
+      ctx.beginPath();
+      ctx.arc(32, 32, 5.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      if ((Number(unreadCount) || 0) > 0) {
+        ctx.fillStyle = urgent ? '#ef4444' : '#f59e0b';
+        ctx.strokeStyle = '#080a0d';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(48, 16, 13, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      return canvas.toDataURL('image/png');
+    } catch {
+      return buildFaviconDataUri({ unreadCount, urgent });
+    }
+  }
+
+  const _notifIconCache = new Map();
+  function renderNotificationIconDataUri(kind = 'escalation') {
+    const bucket = kind === 'forecast' ? 'forecast'
+      : kind === 'new-critical' ? 'critical'
+      : kind === 'front-promoted' ? 'front'
+      : kind === 'watched' ? 'watched'
+      : 'escalation';
+    if (_notifIconCache.has(bucket)) return _notifIconCache.get(bucket);
+    const fallback = './assets/apple-touch-icon.png';
+    if (typeof document === 'undefined') return fallback;
+    try {
+      const size = 128;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return fallback;
+
+      const accent = bucket === 'forecast' ? '#38bdf8'
+        : bucket === 'critical' ? '#ef4444'
+        : bucket === 'front' ? '#f97316'
+        : '#f59e0b';
+
+      ctx.fillStyle = '#0d1015';
+      ctx.fillRect(0, 0, size, size);
+
+      // Subtle radar rings
+      ctx.strokeStyle = '#2d384b';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(64, 64, 48, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 5;
+      if (bucket === 'forecast') {
+        // Forecast crosshair emblem
+        ctx.beginPath();
+        ctx.arc(64, 64, 28, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(64, 24); ctx.lineTo(64, 44);
+        ctx.moveTo(64, 84); ctx.lineTo(64, 104);
+        ctx.moveTo(24, 64); ctx.lineTo(44, 64);
+        ctx.moveTo(84, 64); ctx.lineTo(104, 64);
+        ctx.stroke();
+        ctx.fillStyle = accent;
+        ctx.beginPath();
+        ctx.arc(64, 64, 7, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (bucket === 'watched') {
+        // Watched target ring + inner dot
+        ctx.beginPath();
+        ctx.arc(64, 64, 28, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = accent;
+        ctx.beginPath();
+        ctx.arc(64, 64, 12, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Escalation / Critical / Front alert triangle
+        ctx.fillStyle = accent;
+        ctx.beginPath();
+        ctx.moveTo(64, 30);
+        ctx.lineTo(96, 88);
+        ctx.lineTo(32, 88);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#0d1015';
+        ctx.fillRect(60, 49, 8, 20);
+        ctx.fillRect(60, 74, 8, 7);
+      }
+
+      const uri = canvas.toDataURL('image/png');
+      _notifIconCache.set(bucket, uri);
+      return uri;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function formatDesktopNotification(alert) {
+    const a = normalizeAlert(alert) || {};
+    const delta = formatAlertDelta(a);
+    const titleText = a.eventTitle || a.name || 'Situation update';
+    if (a.kind === 'forecast') {
+      const isDue = a.forecastReason === 'due';
+      const head = isDue ? 'GAM · FORECAST DUE' : 'GAM · FORECAST UPDATE';
+      const detail = isDue
+        ? `Ready to resolve: ${titleText}`
+        : a.latestHeadline
+          ? `${titleText} — ${a.latestHeadline}`
+          : `${titleText} (${delta})`;
+      return { title: head, body: detail, kind: 'forecast', tag: a.id };
+    }
+    if (a.kind === 'new-critical') {
+      return {
+        title: `GAM · CRITICAL (${delta})`,
+        body: [titleText, a.region, a.type].filter(Boolean).join(' · '),
+        kind: 'new-critical',
+        tag: a.id,
+      };
+    }
+    if (a.kind === 'front-promoted') {
+      const isRetal = a.frontKind === 'retaliation';
+      return {
+        title: isRetal ? 'GAM · RETALIATORY FRONT' : 'GAM · COUNTER-OFFENSIVE FRONT',
+        body: [a.storylineLabel || a.name, titleText].filter(Boolean).join(' — '),
+        kind: 'front-promoted',
+        tag: a.id,
+      };
+    }
+    if (a.kind === 'watched') {
+      return {
+        title: `GAM · WATCHED${a.watchLabel ? ' (' + a.watchLabel + ')' : ''}`,
+        body: [titleText, delta].filter(Boolean).join(' · '),
+        kind: 'watched',
+        tag: a.id,
+      };
+    }
+    return {
+      title: `GAM · ESCALATION (${delta})`,
+      body: [titleText, a.region, a.type].filter(Boolean).join(' · '),
+      kind: 'escalation',
+      tag: a.id,
+    };
   }
 
   // ── Deep-Link Parsing & Construction (?sit=<id> / ?story=<id>) ─────────────
@@ -572,6 +799,9 @@ const Notifications = (() => {
     STORAGE_KEYS,
     DEFAULT_PREFS,
     DEFAULT_COOLDOWN_MS,
+    ALERT_FRESHNESS_MS,
+    SENSOR_ALERT_FRESHNESS_MS,
+    clampVolume,
     loadPrefs,
     savePrefs,
     loadWatchlist,
@@ -600,6 +830,9 @@ const Notifications = (() => {
     playPing,
     formatTabTitle,
     buildFaviconDataUri,
+    buildFaviconPngDataUri,
+    renderNotificationIconDataUri,
+    formatDesktopNotification,
     parseDeepLink,
     buildDeepLinkUrl,
     describeAlertKind,

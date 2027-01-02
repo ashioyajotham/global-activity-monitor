@@ -28,7 +28,11 @@ const CLAUSE_VERB_CUE = new RegExp(
 // strictly as a leading prefix so `original.length - input.length` stays an exact suffix offset
 // for callers such as scripts/claim-shadow.js.
 function updateTitle(title) {
-    let out = String(title || '').replace(/^[^:]{0,80}\blive(?: updates?)?\s*:\s*(?=.{15})/i, '').trim();
+    let out = String(title || '')
+        .replace(/^(?:[🎥📹🎬📺📸📷▶►]\uFE0F?\s*)+/u, '')
+        .replace(/^(?:WATCH\s+LIVE|LIVE\s+VIDEO|IN\s+VIDEO|IN\s+PICTURES|WATCH|VIDEO|PHOTOS?|LISTEN|AUDIO|CLIPS?)\s*[:\-–—|]\s*(?=.{15})/i, '')
+        .replace(/^[^:]{0,80}\blive(?: updates?)?\s*:\s*(?=.{15})/i, '')
+        .trim();
     const desk = out.match(/^([^:]{0,60}\b(?:news|updates?|latest|briefing|roundup|digest|watch|blog)\s*:\s*)(?=.{15})/i);
     if (desk) {
         const prefix = desk[1];

@@ -109,6 +109,12 @@
     return `${Math.floor(hrs / 24)}d`;
   }
 
+  function formatRelativeAgo(iso, fallback = '—') {
+    const r = relativeTime(iso);
+    if (r === '—') return fallback;
+    return r === 'now' ? 'just now' : `${r} ago`;
+  }
+
   function haversineKm(lat1, lng1, lat2, lng2) {
     const R = 6371;
     const dLat = (lat2 - lat1) * Math.PI / 180;
@@ -197,13 +203,16 @@
     soundQuickBtn: document.getElementById('soundQuickBtn'),
     alertCount: document.getElementById('alertCount'),
     escalationTickerText: document.getElementById('escalationTickerText'),
-    escalationToast: document.getElementById('escalationToast'),
+    toastStack: document.getElementById('toastStack'),
     alertPopover: document.getElementById('alertPopover'),
     alertList: document.getElementById('alertList'),
     markAllReadBtn: document.getElementById('markAllReadBtn'),
     soundToggleBtn: document.getElementById('soundToggleBtn'),
+    soundVolumeSlider: document.getElementById('soundVolumeSlider'),
+    soundVolumeVal: document.getElementById('soundVolumeVal'),
     testPingBtn: document.getElementById('testPingBtn'),
     notifToggleBtn: document.getElementById('notifToggleBtn'),
+    desktopModeBtn: document.getElementById('desktopModeBtn'),
     forecastPingBtn: document.getElementById('forecastPingBtn'),
     alertScopeBar: document.getElementById('alertScopeBar'),
     watchlistBar: document.getElementById('watchlistBar'),
@@ -548,7 +557,7 @@
 
     el.telemetryBody.innerHTML = `
       <dt>Transport</dt><dd>${escapeHtml(transportStr)}</dd>
-      <dt>Last Scan</dt><dd>${escapeHtml(relativeTime(env?.lastFetch))} ago</dd>
+      <dt>Last Scan</dt><dd>${escapeHtml(formatRelativeAgo(env?.lastFetch))}</dd>
       <dt>News &amp; OSINT</dt><dd>${escapeHtml(rssStr)}</dd>
       <dt>Crisis Agencies</dt><dd>${escapeHtml(crisisStr)}</dd>
       <dt>GDELT Doc</dt><dd>${escapeHtml(gdeltStr)}</dd>
@@ -642,6 +651,9 @@
       el.soundToggleBtn.classList.toggle('active', soundOn);
       el.soundToggleBtn.setAttribute('aria-pressed', String(soundOn));
     }
+    const volPct = Math.round((state.notifPrefs.volume ?? 0.75) * 100);
+    if (el.soundVolumeSlider) el.soundVolumeSlider.value = String(volPct);
+    if (el.soundVolumeVal) el.soundVolumeVal.textContent = `${volPct}%`;
     if (el.forecastPingBtn) {
       const fp = state.notifPrefs.forecastPings;
       el.forecastPingBtn.classList.toggle('active', fp);
@@ -650,6 +662,7 @@
     if (el.notifToggleBtn) {
       if (typeof Notification === 'undefined') {
         el.notifToggleBtn.classList.add('hidden');
+        el.desktopModeBtn?.classList.add('hidden');
       } else {
         el.notifToggleBtn.classList.remove('hidden');
         const denied = Notification.permission === 'denied';
@@ -658,6 +671,12 @@
         el.notifToggleBtn.classList.toggle('active', desktopOn);
         el.notifToggleBtn.setAttribute('aria-pressed', String(desktopOn));
         el.notifToggleBtn.disabled = denied;
+        if (el.desktopModeBtn) {
+          el.desktopModeBtn.classList.toggle('hidden', !desktopOn);
+          const isAlways = state.notifPrefs.desktopMode !== 'background';
+          el.desktopModeBtn.textContent = isAlways ? 'Slide: Always' : 'Slide: Bg only';
+          el.desktopModeBtn.classList.toggle('active', isAlways);
+        }
       }
     }
     if (el.alertScopeBar) {
@@ -737,7 +756,7 @@
     el.alertList.innerHTML = visible.slice(0, 20).map(al => {
       const meta = Notif.describeAlertKind(al);
       const dStr = Notif.formatAlertDelta(al);
-      const aStr = relativeTime(Notif.alertTime(al));
+      const aStr = formatRelativeAgo(Notif.alertTime(al), 'Confirmed');
       const isNew = state.unseenAlertIds.has(al.id);
       const watchedHit = al.kind !== 'watched' && Notif.findWatchMatchForAlert(al, state.watchlist);
       const subParts = [];
@@ -751,7 +770,7 @@
             <span class="alert-item-right">
               ${isNew ? '<span class="alert-new-pill">NEW</span>' : ''}
               <span style="color:${sevColor(al.score)}">${escapeHtml(dStr)}</span>
-              <span class="mono-muted">${escapeHtml(aStr === '—' ? 'Confirmed' : aStr + ' ago')}</span>
+              <span class="mono-muted">${escapeHtml(aStr)}</span>
             </span>
           </div>
           <div class="alert-item-title">${escapeHtml(al.eventTitle || al.name || 'Situation alert')}</div>
@@ -1015,7 +1034,7 @@
     const spillN = members.length - coreN;
     const totalCount = story.count || members.length;
     const hiddenUnpinned = Math.max(0, totalCount - members.filter(m => !m.visibility || m.visibility === 'active').length);
-    const changes = story.previousType ? `Previously ${escapeHtml(story.previousType)} · ${escapeHtml(relativeTime(story.changedAt))} ago` : '';
+    const changes = story.previousType ? `Previously ${escapeHtml(story.previousType)} · ${escapeHtml(formatRelativeAgo(story.changedAt))}` : '';
     const parentLead = story.parentStoryId
       ? state.activities.find(a => a.storyline?.id === story.parentStoryId && a.id === a.storyline.leadId) ||
         state.activities.find(a => a.storyline?.id === story.parentStoryId)
@@ -1039,7 +1058,7 @@
         </div>
       </div>
       <strong>Lead · ${escapeHtml(story.type)}</strong>
-      <div class="mono-muted" style="margin:2px 0 4px">${coreN} core${spillN ? ` · ${spillN} spillover` : ''}${hiddenUnpinned ? ` (${hiddenUnpinned} unpinned)` : ''} · ${escapeHtml(story.reason)} · ${escapeHtml(relativeTime(story.changedAt || story.since))} ago</div>
+      <div class="mono-muted" style="margin:2px 0 4px">${coreN} core${spillN ? ` · ${spillN} spillover` : ''}${hiddenUnpinned ? ` (${hiddenUnpinned} unpinned)` : ''} · ${escapeHtml(story.reason)} · ${escapeHtml(formatRelativeAgo(story.changedAt || story.since))}</div>
       ${changes ? `<div>${changes}</div>` : ''}
       ${story.pending ? `<div>Watching · ${escapeHtml(story.pending)}</div>` : ''}
       ${parentLead ? `<button type="button" class="story-rel-link" data-jump-sit="${escapeHtml(parentLead.id)}">↑ Parent Theater: ${escapeHtml(story.parentStoryLabel || parentLead.storyline?.label || 'Parent')}</button>` : ''}
@@ -1500,6 +1519,10 @@
   }
 
   function buildEvolutionMilestones(act, points = []) {
+    const fmtAgo = iso => {
+      const r = relativeTime(iso);
+      return r === '—' ? '—' : r === 'now' ? 'just now' : `${r} ago`;
+    };
     const milestones = [];
     const pts = Array.isArray(points) ? points.filter(p => p && p.recorded_at) : [];
     const isSensor = act.confidence === 'authoritative';
@@ -1509,7 +1532,7 @@
       milestones.push({
         label: 'First seen',
         detail: `${Number(first.score || act.score || 0).toFixed(1)}/10`,
-        age: `${relativeTime(first.recorded_at)} ago`,
+        age: fmtAgo(first.recorded_at),
         tone: 'base',
       });
       const firstConf = pts.find(p => p.evidenceState === 'confirmed');
@@ -1518,7 +1541,7 @@
         milestones.push({
           label: isSensor ? 'Verified agency' : 'Confirmed',
           detail: isSensor ? 'Sensor feed' : `${origins} origins`,
-          age: `${relativeTime(firstConf.recorded_at)} ago`,
+          age: fmtAgo(firstConf.recorded_at),
           tone: 'conf',
         });
       }
@@ -1528,14 +1551,14 @@
         milestones.push({
           label: 'Peak',
           detail: `${Number(peak.score).toFixed(1)}/10`,
-          age: `${relativeTime(peak.recorded_at)} ago`,
+          age: fmtAgo(peak.recorded_at),
           tone: 'peak',
         });
       }
       milestones.push({
         label: 'Latest',
         detail: `${Number(act.score ?? latest.score ?? 0).toFixed(1)}/10 · ${act.evidenceState === 'confirmed' ? (isSensor ? 'Agency' : `${act.sourceDiversity || 2} origins`) : 'Developing'}`,
-        age: `${relativeTime(act.newestEvidenceAt || latest.recorded_at)} ago`,
+        age: fmtAgo(act.newestEvidenceAt || latest.recorded_at),
         tone: 'now',
       });
       return milestones;
@@ -1547,13 +1570,13 @@
     milestones.push({
       label: 'First reported',
       detail: act.score != null ? `${Number(act.score).toFixed(1)}/10` : '—',
-      age: earliestAt ? `${relativeTime(earliestAt)} ago` : '—',
+      age: earliestAt ? fmtAgo(earliestAt) : '—',
       tone: 'base',
     });
     milestones.push({
       label: isSensor ? 'Verified agency' : act.evidenceState === 'confirmed' ? 'Confirmed' : 'Developing',
       detail: isSensor ? 'Authoritative feed' : `${act.sourceDiversity || 1} independent origin${(act.sourceDiversity || 1) === 1 ? '' : 's'}`,
-      age: latestAt ? `${relativeTime(latestAt)} ago` : '—',
+      age: latestAt ? fmtAgo(latestAt) : '—',
       tone: act.evidenceState === 'confirmed' ? 'conf' : 'now',
     });
     return milestones;
@@ -1784,7 +1807,7 @@
         <div class="adsb-role-pills">${rolePills}</div>
         <div class="adsb-list">${rows}</div>
         ${moreNote}
-        <div class="adsb-meta-foot">Source: ${escapeHtml(data.provider || 'ADS-B')} · ${data.stale ? 'stale cache · ' : ''}${escapeHtml(relativeTime(data.fetchedAt))} ago · ${data.globalMilCount || 0} mil global</div>`;
+        <div class="adsb-meta-foot">Source: ${escapeHtml(data.provider || 'ADS-B')} · ${data.stale ? 'stale cache · ' : ''}${escapeHtml(formatRelativeAgo(data.fetchedAt))} · ${data.globalMilCount || 0} mil global</div>`;
     }
 
     const canPlot = Boolean(data?.available && data.aircraft?.length);
@@ -2136,6 +2159,12 @@
     const dossierGeo = formatGeoBadge(act);
     const countryCode = act.theater?.code || null;
     const countryWatched = countryCode ? Notif.isWatched(state.watchlist, { kind: 'country', code: countryCode }) : false;
+    const dossierTitle = incidentTitle(act);
+    const rawDossierBrief = act.brief || act.description || '';
+    const cleanedDossierBrief = trimRedundantBrief(dossierTitle, rawDossierBrief);
+    const briefHtml = cleanedDossierBrief
+      ? `<div class="dossier-brief">${escapeHtml(cleanedDossierBrief)}</div>`
+      : `<div class="dossier-brief dossier-brief-muted">${act.isMediaOnly ? 'Video/media dispatch — open source link below for clip.' : 'Headline-only wire flash — open source link below for full report.'}</div>`;
     el.dossierView.innerHTML = `
       <div class="dossier-pad">
         ${renderDossierModeBar(act.storyline?.id, 'incident')}
@@ -2145,7 +2174,7 @@
             <span class="precision-chip">${escapeHtml(precLabel)}</span>
           </div>
           <div class="dossier-title-row" style="margin-top:4px">
-            <h2 class="dossier-region">${escapeHtml(incidentTitle(act))}</h2>
+            <h2 class="dossier-region">${escapeHtml(dossierTitle)}</h2>
           </div>
           <div class="dossier-geo-row">
             <span class="geo-tag ${dossierGeo.isSite ? 'is-site' : ''}">${escapeHtml(dossierGeo.text)}</span>
@@ -2162,7 +2191,7 @@
           </div>
         </div>
 
-        <div class="dossier-brief">${escapeHtml(act.brief || act.description || act.headline || 'No summary available.')}</div>
+        ${briefHtml}
 
         ${pivots.length ? `
           <div class="osint-pivots-box">
@@ -2194,7 +2223,7 @@
               <a class="coverage-card ${a.syndicated ? 'is-syndicated' : ''}" href="${escapeHtml(safeUrl(a.url))}" target="_blank" rel="noopener noreferrer">
                 <div class="coverage-head">
                   <span class="coverage-src-wrap"><span>${escapeHtml(a.source || 'Source')}</span>${coverageTagHtml(a)}</span>
-                  <span>${escapeHtml(relativeTime(a.publishedAt))} ago ↗</span>
+                  <span>${escapeHtml(formatRelativeAgo(a.publishedAt))} ↗</span>
                 </div>
                 <div class="coverage-title">${escapeHtml(a.title || '')}</div>
                 ${a.snippet ? `<div class="coverage-snippet">${escapeHtml(a.snippet)}</div>` : ''}
@@ -2310,7 +2339,7 @@
           ${item.event?.development === 'resolution' ? '<span class="signal-chip">Resolution update</span>' : ''}
           <div class="wire-headline">${escapeHtml(item.title || '')}</div>
           <div class="wire-actions">
-            <span>${escapeHtml(relativeTime(item.publishedAt || item.pubDate))} ago</span>
+            <span>${escapeHtml(formatRelativeAgo(item.publishedAt || item.pubDate))}</span>
             <div style="display:flex;gap:10px;align-items:center">
               ${linked ? `<button type="button" class="wire-link" data-wire-sit="${escapeHtml(item.situationId)}">Open Dossier →</button>` : ''}
               <a class="wire-link" href="${escapeHtml(safeUrl(item.url || item.link))}" target="_blank" rel="noopener noreferrer">Source ↗</a>
@@ -2572,10 +2601,9 @@
   function updateTabAttention() {
     document.title = Notif.formatTabTitle(BASE_TITLE, state.bgUnreadCount);
     if (el.appFavicon) {
-      el.appFavicon.href = Notif.buildFaviconDataUri({
-        unreadCount: state.bgUnreadCount,
-        urgent: state.bgUnreadUrgent,
-      });
+      el.appFavicon.href = state.bgUnreadCount > 0
+        ? Notif.buildFaviconPngDataUri({ unreadCount: state.bgUnreadCount, urgent: state.bgUnreadUrgent })
+        : './assets/favicon-32x32.png';
     }
   }
 
@@ -2649,70 +2677,90 @@
     state.notifPrefs = Notif.savePrefs({ ...state.notifPrefs, soundEnabled: turningOn });
     if (turningOn) {
       Notif.unlockAudio();
-      Notif.playPing('soft', { force: true });
+      Notif.playPing('soft', { force: true, volume: state.notifPrefs.volume });
     }
     syncNotificationControls();
   }
 
-  let toastTimer = null;
-  function showInfoToast(message) {
-    if (!el.escalationToast || !message) return;
-    el.escalationToast.className = 'escalation-toast toast-info';
-    el.escalationToast.dataset.sitId = '';
-    el.escalationToast.dataset.toastAction = '';
-    el.escalationToast.innerHTML = `
-      <span style="color:var(--snap);font-weight:700">NOTICE</span>
-      <span>${escapeHtml(message)}</span>
+  function pushToast({ toastClass = 'toast-info', badge = 'NOTICE', badgeColor = 'var(--snap)', headline = '', detail = '', sitId = '', action = '', durationMs = 8500 }) {
+    if (!el.toastStack || !headline) return;
+    while (el.toastStack.children.length >= 3) {
+      el.toastStack.firstElementChild?.remove();
+    }
+    const card = document.createElement('div');
+    card.className = `toast-card ${toastClass}`;
+    card.dataset.sitId = sitId || '';
+    card.dataset.toastAction = action || '';
+    card.setAttribute('role', 'status');
+    card.innerHTML = `
+      <div class="toast-body">
+        <div class="toast-head">
+          <span class="toast-badge" style="color:${badgeColor}">${escapeHtml(badge)}</span>
+          ${detail ? `<span class="toast-meta">${escapeHtml(detail)}</span>` : ''}
+        </div>
+        <div class="toast-title">${escapeHtml(headline)}</div>
+      </div>
       <button type="button" class="toast-dismiss" aria-label="Dismiss notification">✕</button>
     `;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.escalationToast.classList.add('hidden'), 6000);
+    el.toastStack.appendChild(card);
+    const timer = setTimeout(() => {
+      card.classList.add('toast-leaving');
+      setTimeout(() => card.remove(), 220);
+    }, durationMs);
+    card._dismissTimer = timer;
+  }
+
+  function showInfoToast(message) {
+    pushToast({ toastClass: 'toast-info', badge: 'NOTICE', badgeColor: 'var(--snap)', headline: message, durationMs: 5500 });
   }
 
   function showCatchUpToast(cu) {
-    if (!el.escalationToast || !cu?.missed?.length) return;
-    el.escalationToast.className = 'escalation-toast toast-critical';
-    el.escalationToast.dataset.sitId = '';
-    el.escalationToast.dataset.toastAction = 'open-alerts';
-    el.escalationToast.innerHTML = `
-      <span style="color:var(--crit);font-weight:700">▲ CATCH-UP (${escapeHtml(cu.awayLabel)})</span>
-      <span>${cu.missed.length} new alert${cu.missed.length === 1 ? '' : 's'}${cu.urgentCount ? ` (${cu.urgentCount} critical)` : ''} — click to review</span>
-      <button type="button" class="toast-dismiss" aria-label="Dismiss notification">✕</button>
-    `;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.escalationToast.classList.add('hidden'), 10000);
+    if (!cu?.missed?.length) return;
+    pushToast({
+      toastClass: 'toast-critical',
+      badge: `▲ CATCH-UP (${cu.awayLabel})`,
+      badgeColor: 'var(--crit)',
+      headline: `${cu.missed.length} new alert${cu.missed.length === 1 ? '' : 's'}${cu.urgentCount ? ` (${cu.urgentCount} critical)` : ''} — click to review`,
+      action: 'open-alerts',
+      durationMs: 10000,
+    });
   }
 
   function showEscalationToast(alert, { extraCount = 0 } = {}) {
-    if (!el.escalationToast || !alert) return;
+    if (!alert) return;
     const meta = Notif.describeAlertKind(alert);
     const color = alert.kind === 'watched' || alert.kind === 'forecast' ? 'var(--snap)' : sevColor(alert.score);
     const delta = Notif.formatAlertDelta(alert);
     const title = alert.eventTitle || alert.name || alert.title || 'Situation alert';
     const extra = extraCount > 0 ? ` (+${extraCount} more)` : '';
-    el.escalationToast.className = `escalation-toast ${meta.toastClass}`;
-    el.escalationToast.dataset.sitId = alert.situationId || '';
-    el.escalationToast.dataset.toastAction = alert.kind === 'forecast' ? 'open-forecast' : '';
-    el.escalationToast.innerHTML = `
-      <span style="color:${color};font-weight:700">${escapeHtml(meta.prefix)}</span>
-      <span>${escapeHtml(title)} (${escapeHtml(delta)})${escapeHtml(extra)}</span>
-      <button type="button" class="toast-dismiss" aria-label="Dismiss notification">✕</button>
-    `;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.escalationToast.classList.add('hidden'), 9000);
+    const detail = alert.kind === 'forecast' && alert.latestHeadline
+      ? `${delta}${extra}`
+      : `${delta}${extra}`;
+    pushToast({
+      toastClass: meta.toastClass,
+      badge: meta.badge,
+      badgeColor: color,
+      headline: alert.kind === 'forecast' && alert.latestHeadline ? `${title} — ${alert.latestHeadline}` : title,
+      detail,
+      sitId: alert.situationId || '',
+      action: alert.kind === 'forecast' ? 'open-forecast' : '',
+      durationMs: 9000,
+    });
   }
 
-  function notifyDesktop(list) {
-    if (!state.notifPrefs.desktopEnabled) return;
+  function notifyDesktop(list, { force = false } = {}) {
+    if (!force && !state.notifPrefs.desktopEnabled) return;
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-    if (!document.hidden && document.hasFocus()) return;
+    const bgOnly = state.notifPrefs.desktopMode === 'background';
+    if (!force && bgOnly && !document.hidden && document.hasFocus()) return;
     for (const a of list.slice(0, 2)) {
-      const meta = Notif.describeAlertKind(a);
-      const delta = Notif.formatAlertDelta(a);
+      const formatted = Notif.formatDesktopNotification(a);
       try {
-        const n = new Notification(`${meta.prefix}: ${a.eventTitle || a.name || 'Global Activity'}`, {
-          body: `${a.type ? a.type + ' · ' : ''}${delta}`,
-          tag: a.id,
+        const n = new Notification(formatted.title, {
+          body: formatted.body,
+          icon: Notif.renderNotificationIconDataUri(formatted.kind),
+          badge: './assets/favicon-32x32.png',
+          tag: formatted.tag,
         });
         n.onclick = () => {
           try { window.focus(); } catch { /* ignore */ }
@@ -2759,15 +2807,16 @@
     for (const a of matching) state.unseenAlertIds.add(a.id);
 
     const urgent = matching.some(Notif.isUrgentAlert);
-    const tier = urgent ? 'urgent' : 'soft';
+    const onlyForecast = matching.every(a => a.kind === 'forecast');
+    const tier = urgent ? 'urgent' : onlyForecast ? 'forecast' : 'soft';
     if (document.hidden) {
       state.bgUnreadCount += matching.length;
       state.bgUnreadUrgent = state.bgUnreadUrgent || urgent;
       updateTabAttention();
     }
 
-    if (state.notifPrefs.soundEnabled && alertCooldown.shouldPing(tier)) {
-      Notif.playPing(tier, { enabled: true });
+    if (state.notifPrefs.soundEnabled && alertCooldown.shouldPing(urgent ? 'urgent' : 'soft')) {
+      Notif.playPing(tier, { enabled: true, volume: state.notifPrefs.volume });
     }
 
     const ordered = [...matching].sort((a, b) =>
@@ -2780,17 +2829,19 @@
   }
 
   window.GAMNotify = {
-    onForecastSignal({ count = 1, question = '' } = {}) {
+    onForecastSignal({ count = 1, question = '', reason = 'evidence', latestHeadline = '' } = {}) {
       if (!state.notifPrefs.forecastPings) return;
       const nowIso = new Date().toISOString();
       const alert = Notif.normalizeAlert({
         id: `forecast:${Date.now()}:${count}`,
         kind: 'forecast',
+        forecastReason: reason,
+        latestHeadline: latestHeadline || '',
         localOnly: true,
         count,
         name: question || 'Tracked forecast updated',
         eventTitle: question || 'Tracked forecast matched new reporting',
-        type: 'Forecast',
+        type: reason === 'due' ? 'Forecast Due' : 'Forecast',
         recordedAt: nowIso,
         time: nowIso,
       });
@@ -2947,15 +2998,16 @@
     }
   });
 
-  if (el.escalationToast) {
-    el.escalationToast.addEventListener('click', e => {
-      if (e.target.closest('.toast-dismiss')) {
-        el.escalationToast.classList.add('hidden');
-        return;
-      }
-      const action = el.escalationToast.dataset.toastAction;
-      const sid = el.escalationToast.dataset.sitId;
-      el.escalationToast.classList.add('hidden');
+  if (el.toastStack) {
+    el.toastStack.addEventListener('click', e => {
+      const card = e.target.closest('.toast-card');
+      if (!card) return;
+      clearTimeout(card._dismissTimer);
+      const isDismiss = Boolean(e.target.closest('.toast-dismiss'));
+      const action = card.dataset.toastAction;
+      const sid = card.dataset.sitId;
+      card.remove();
+      if (isDismiss) return;
       if (action === 'open-alerts') {
         el.telemetryPopover.classList.add('hidden');
         el.alertPopover.classList.remove('hidden');
@@ -3098,9 +3150,42 @@
     toggleSoundPreference();
   });
   el.soundToggleBtn?.addEventListener('click', () => toggleSoundPreference());
+  el.soundVolumeSlider?.addEventListener('input', e => {
+    const pct = Number(e.target.value) || 75;
+    if (el.soundVolumeVal) el.soundVolumeVal.textContent = `${pct}%`;
+    state.notifPrefs = Notif.savePrefs({ ...state.notifPrefs, volume: pct / 100 });
+  });
+  el.soundVolumeSlider?.addEventListener('change', () => {
+    Notif.unlockAudio();
+    Notif.playPing('soft', { force: true, volume: state.notifPrefs.volume });
+  });
   el.testPingBtn?.addEventListener('click', () => {
     Notif.unlockAudio();
-    Notif.playPing('urgent', { force: true });
+    Notif.playPing('urgent', { force: true, volume: state.notifPrefs.volume });
+    pushToast({
+      toastClass: 'toast-critical',
+      badge: '▲ ESCALATION TEST',
+      badgeColor: 'var(--crit)',
+      headline: 'Watch-floor alert chime & banner preview',
+      detail: `Vol ${Math.round((state.notifPrefs.volume ?? 0.75) * 100)}%`,
+      durationMs: 4500,
+    });
+    if (state.notifPrefs.desktopEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      notifyDesktop([{
+        id: `test:${Date.now()}`,
+        kind: 'escalation',
+        eventTitle: 'Watch-floor alert preview (Escalation / Forecast slide-in active)',
+        region: 'Global Watch Floor',
+        type: 'Test',
+        previousScore: 5.0,
+        score: 8.2,
+      }], { force: true });
+    }
+  });
+  el.desktopModeBtn?.addEventListener('click', () => {
+    const nextMode = state.notifPrefs.desktopMode === 'background' ? 'always' : 'background';
+    state.notifPrefs = Notif.savePrefs({ ...state.notifPrefs, desktopMode: nextMode });
+    syncNotificationControls();
   });
   el.forecastPingBtn?.addEventListener('click', () => {
     state.notifPrefs = Notif.savePrefs({ ...state.notifPrefs, forecastPings: !state.notifPrefs.forecastPings });
@@ -3149,8 +3234,18 @@
     }
     let perm = Notification.permission;
     if (perm !== 'granted') perm = await Notification.requestPermission();
-    state.notifPrefs = Notif.savePrefs({ ...state.notifPrefs, desktopEnabled: perm === 'granted' });
+    const enabled = perm === 'granted';
+    state.notifPrefs = Notif.savePrefs({ ...state.notifPrefs, desktopEnabled: enabled });
     syncNotificationControls();
+    if (enabled) {
+      notifyDesktop([{
+        id: `armed:${Date.now()}`,
+        kind: 'watched',
+        watchLabel: 'GAM',
+        eventTitle: 'Browser slide-in notifications enabled for Escalations & Forecasts',
+        score: null,
+      }], { force: true });
+    }
   });
   document.addEventListener('click', e => {
     if (!e.target.closest('#telemetryPopover,#telemetryBtn')) {

@@ -148,7 +148,10 @@ async function main() {
         for (const file of ['LICENSE', 'NOTICE']) {
             fs.copyFileSync(path.join(ROOT, file), path.join(DIST, file));
         }
-        fs.copyFileSync(path.join(ROOT, 'public', 'favicon.svg'), path.join(DIST, 'favicon.svg'));
+        for (const icon of ['favicon.ico', 'favicon-32x32.png', 'apple-touch-icon.png', 'favicon.svg']) {
+            const srcIcon = path.join(ROOT, 'public', icon);
+            if (fs.existsSync(srcIcon)) fs.copyFileSync(srcIcon, path.join(DIST, icon));
+        }
 
         const apiUrl = (process.env.MONITOR_API_URL || '').trim().replace(/\/+$/, '');
         const rawHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');

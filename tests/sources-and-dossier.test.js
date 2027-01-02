@@ -193,3 +193,45 @@ test('Dossier helpers generate all 5 OSINT coordinate pivots, evolution mileston
     assert.match(ctx.coverageTagHtml({ syndicated: true }), /Syndicated/);
     assert.match(ctx.coverageTagHtml({ sourceKind: 'regional' }), /Original/);
 });
+
+test('stripMediaDecorators cleans camera/video WATCH prefixes and bare quotes, while prose articles beat video stubs in clusters', () => {
+    const { stripMediaDecorators } = require('../feeds');
+    const c1 = stripMediaDecorators('🎥 WATCH: "Explosions rock central Baghdad overnight"', 'https://bbc.co.uk/news/videos/c123');
+    assert.equal(c1.title, 'Explosions rock central Baghdad overnight');
+    assert.equal(c1.isMediaStub, true);
+
+    const c2 = stripMediaDecorators('▶ VIDEO: Smoke rises over oil terminal in Basra', 'https://dw.com/en/video/123');
+    assert.equal(c2.title, 'Smoke rises over oil terminal in Basra');
+    assert.equal(c2.isMediaStub, true);
+
+    // Normal non-video headline with attributed inline quote must remain intact
+    const c3 = stripMediaDecorators('Minister says "we will respond" after border clash', 'https://reuters.com/world/a1');
+    assert.equal(c3.title, 'Minister says "we will respond" after border clash');
+    assert.equal(c3.isMediaStub, false);
+
+    // Cluster with 1 video stub (alphabetically earlier ID) + 1 prose report -> prose wins representative & builds rich brief
+    const out = runPipeline([
+        {
+            title: '🎥 WATCH: "Airstrikes hit military depots in Tehran"',
+            snippet: '',
+            link: 'https://aaa-video.example/videos/tehran-clip',
+            source: 'BBC Video',
+            pubDate: now,
+            _sourceKind: 'wire',
+        },
+        {
+            title: 'Airstrikes hit military depots in Tehran',
+            snippet: 'Airstrikes hit military depots in eastern Tehran before dawn on Friday, triggering heavy air defence fire and damaging at least three storage facilities, local officials reported.',
+            link: 'https://zzz-news.example/tehran-depots',
+            source: 'Al Jazeera',
+            pubDate: now,
+            _sourceKind: 'wire',
+        },
+    ], { now });
+
+    assert.equal(out.situations.length, 1);
+    const sit = out.situations[0];
+    assert.ok(!/🎥|WATCH:/i.test(sit.eventTitle), `expected clean eventTitle, got: ${sit.eventTitle}`);
+    assert.equal(sit.isMediaOnly, false);
+    assert.ok(sit.brief.includes('triggering heavy air defence fire'), `expected enriched prose brief, got: ${sit.brief}`);
+});

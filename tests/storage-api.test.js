@@ -89,6 +89,12 @@ test('API uses public allowlist, CORS allowlist, common envelope, and single-fli
         for (const filename of ['/.env', '/db.js', '/monitor.db', '/package.json', '/pipeline.js']) {
             assert.equal((await fetch(origin + filename)).status, 404);
         }
+        const icoRes = await fetch(origin + '/favicon.ico');
+        assert.equal(icoRes.status, 200);
+        assert.match(icoRes.headers.get('content-type'), /icon/);
+        const touchRes = await fetch(origin + '/apple-touch-icon.png');
+        assert.equal(touchRes.status, 200);
+        assert.match(touchRes.headers.get('content-type'), /image\/png/);
         assert.equal((await fetch(origin + '/api/adsb/mil')).status, 400);
         assert.equal((await fetch(origin + '/api/adsb/mil?points=999,10')).status, 400);
         const adsbRes = await fetch(origin + '/api/adsb/mil?points=33.34,44.40&radiusKm=550', { headers: { Origin: 'https://ashioyajotham.github.io' } });

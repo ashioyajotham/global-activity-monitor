@@ -11,6 +11,11 @@ const { extractRecord, contextOnly, retrospectiveCue } = require('./event-record
 const VERSION = 'evidence-v2';
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const NEWS_RIVER_WINDOW_MS = 48 * 60 * 60 * 1000;
+const ALERT_FRESHNESS_MS = 4 * 60 * 60 * 1000;
+const SENSOR_ALERT_FRESHNESS_MS = 6 * 60 * 60 * 1000;
+const MEDIA_ICON_RE = /^(?:[🎥📹🎬📺📸📷▶►]\uFE0F?\s*)+/u;
+const MEDIA_LEAD_RE = /^(?:(?:[🎥📹🎬📺📸📷▶►]\uFE0F?\s*)+)?(?:(?:WATCH\s+LIVE|LIVE\s+VIDEO|IN\s+VIDEO|IN\s+PICTURES|WATCH|VIDEO|PHOTOS?|LISTEN|AUDIO|CLIPS?)\s*[:\-–—|]\s*)/iu;
+const MEDIA_URL_RE = /\/(?:videos?|watch|av|gallery|clips?)\//i;
 
 const hash = value => createHash('sha256').update(value).digest('hex').slice(0, 24);
 const clean = value => String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -256,8 +261,22 @@ function headlineCoverage(headline, sentence) {
 }
 
 function normalizeArticle(raw, now = new Date().toISOString()) {
-    const title = clean(raw.title || raw.name);
-    const snippet = stripLeadingTitle(title, clean(raw.snippet));
+    const rawTitleClean = clean(raw.title || raw.name);
+    const hadMediaPrefix = MEDIA_LEAD_RE.test(rawTitleClean) || MEDIA_ICON_RE.test(rawTitleClean);
+    const isMediaStub = Boolean(raw._isMediaStub || hadMediaPrefix || MEDIA_URL_RE.test(raw.url || raw.link || ''));
+    let title = rawTitleClean
+        .replace(MEDIA_ICON_RE, '')
+        .replace(/^(?:WATCH\s+LIVE|LIVE\s+VIDEO|IN\s+VIDEO|IN\s+PICTURES|WATCH|VIDEO|PHOTOS?|LISTEN|AUDIO|CLIPS?)\s*[:\-–—|]\s*(?=.{14})/i, '')
+        .replace(/^(?:WATCH\s+LIVE|LIVE\s+VIDEO|WATCH|VIDEO)\s+(?=(?:["'‘“]))/i, '')
+        .trim();
+    if (isMediaStub) {
+        const bareQuote = title.match(/^(?:["“‘'])(.{15,})(?:["”’'])$/);
+        if (bareQuote && !/["“”]/.test(bareQuote[1])) title = bareQuote[1].trim();
+    }
+    const snippet = stripLeadingTitle(title, clean(raw.snippet)
+        .replace(MEDIA_ICON_RE, '')
+        .replace(/^(?:WATCH\s+LIVE|LIVE\s+VIDEO|IN\s+VIDEO|WATCH|VIDEO)\s*[:\-–—|]\s*/i, '')
+        .trim());
     const url = canonicalUrl(raw.url || raw.link);
     let publisher = 'unknown';
     if (raw._sourceDomain) publisher = String(raw._sourceDomain).toLowerCase().replace(/^www\./, '');
@@ -365,6 +384,7 @@ function normalizeArticle(raw, now = new Date().toISOString()) {
         retrievalThemes: raw._themeId ? [raw._themeId] : [],
         categories,
         geoOnly: !!raw._isGdelt,
+        isMediaStub,
         authoritative,
         structured: authoritative ? raw._structured : null,
         triage, locationSource, locationReason: authoritative && validCoords ? 'Agency coordinates'
@@ -929,7 +949,7 @@ function computeRankScore(score, sourceDiversity, newestEvidenceAt, now, opts = 
     return computeSignal({ score, sourceDiversity, newestEvidenceAt, now, ...opts }).rawSignal;
 }
 
-const BOILERPLATE_SENTENCE = /\b(sign up|subscribe|newsletter|click here|read more|read full article|watch live|follow us|continue reading|all rights reserved|listen to our podcast)\b/i;
+const BOILERPLATE_SENTENCE = /\b(sign up|subscribe|newsletter|click here|read more|read full article|watch live|follow us|continue reading|all rights reserved|listen to our podcast|appeared first on)\b/i;
 
 function splitSentencesSafe(text) {
     // Protect common abbreviations (U.S., U.K., U.N., Dr., Mr., Mrs., Ms., St., Gen., Gov.) from false sentence splits
@@ -940,34 +960,71 @@ function splitSentencesSafe(text) {
         .filter(Boolean);
 }
 
+function novelTokenCount(headline, candidate) {
+    const h = titleTerms(headline);
+    const c = titleTerms(candidate);
+    let added = 0;
+    for (const w of c) if (!h.has(w)) added++;
+    return added;
+}
+
 function curateBrief(group, representative) {
     if (representative.triage?.summary) return representative.triage.summary;
     if (representative.structured?.evidence) return representative.structured.evidence;
     const headline = updateTitle(representative.title || '');
+    // Prefer non-media prose articles over video/photo clips when harvesting brief context
+    const orderedGroup = [...group].sort((a, b) =>
+        Number(!b.isMediaStub) - Number(!a.isMediaStub) ||
+        (b.snippet || '').length - (a.snippet || '').length
+    );
     const candidates = [];
-    for (const a of group) {
-        const cleaned = stripLeadingTitle(a.title, a.snippet || '');
+    for (const a of orderedGroup) {
+        const cleaned = stripLeadingTitle(a.title, a.snippet || '')
+            .replace(/^(?:[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F▶►•·]+\s*)+/u, '')
+            .replace(/^(?:WATCH\s+LIVE|LIVE\s+VIDEO|WATCH|VIDEO)\s*[:\-–—|]\s*/i, '')
+            .trim();
         if (!cleaned) continue;
-        for (const s of splitSentencesSafe(cleaned)) {
-            if (s.length < 35 || s.length > 260) continue;
-            if (s.endsWith('…') && !/[.!?]…$/.test(s) && s.length < 70) continue;
+        for (const rawSent of splitSentencesSafe(cleaned)) {
+            const s = rawSent.trim();
+            if (s.length < 30 || s.length > 280) continue;
+            if (s.endsWith('…') && !/[.!?]…$/.test(s) && s.length < 75) continue;
             if (BOILERPLATE_SENTENCE.test(s)) continue;
-            if (/^(?:meanwhile|elsewhere|in other news)\b/i.test(s)) continue;
-            if (similarity(s, headline) >= 0.85 && s.length <= headline.length) continue;
-            candidates.push(s);
+            if (/^(?:meanwhile|elsewhere|in other news|watch:|video:)\b/i.test(s)) continue;
+            if (similarity(s, headline) >= 0.85 && s.length <= headline.length + 14) continue;
+            if (candidates.some(prev => similarity(prev.text, s) >= 0.78)) continue;
+            candidates.push({
+                text: s,
+                coverage: headlineCoverage(headline, s),
+                novel: novelTokenCount(headline, s),
+                complete: /[.!?]$/.test(s) && !/^(?:it|this|they|he|she|these)\b/i.test(s),
+                fromProse: !a.isMediaStub,
+            });
         }
     }
-    // Prefer a standalone sentence describing this event to a headline plus background.
-    const complete = candidates.filter(s => /[.!?]$/.test(s) && !/^(?:it|this|they|he|she|these)\b/i.test(s))
-        .map(text => ({ text, coverage: headlineCoverage(headline, text) }))
-        .filter(c => c.coverage >= 0.6 && c.text.length > headline.length)
-        .sort((a, b) => b.coverage - a.coverage);
-    if (complete.length) return complete[0].text;
-    const extra = candidates[0] || '';
-    if (!extra) return headline;
-    if (headlineCoverage(headline, extra) >= 0.60) return headline;
+    // 1. Prefer a complete standalone sentence that covers the headline AND adds factual detail
+    const standalone = candidates
+        .filter(c => c.complete && c.coverage >= 0.55 && (c.text.length > headline.length + 14 || c.novel >= 4))
+        .sort((a, b) => Number(b.fromProse) - Number(a.fromProse) || b.novel - a.novel || b.coverage - a.coverage);
+    if (standalone.length) {
+        const lead = standalone[0].text;
+        const second = candidates.find(c =>
+            c.text !== lead && c.complete && c.novel >= 3 &&
+            similarity(lead, c.text) < 0.45 && (lead.length + c.text.length + 1) <= 275
+        );
+        return second ? `${lead} ${second.text}` : lead;
+    }
+    // 2. Otherwise pick the richest non-redundant expansion sentence(s) to complement the headline
+    const informative = candidates
+        .filter(c => c.novel >= 3 || (c.coverage < 0.6 && c.text.length >= 35))
+        .sort((a, b) => Number(b.fromProse) - Number(a.fromProse) || Number(b.complete) - Number(a.complete) || b.novel - a.novel);
+    if (!informative.length) return headline;
+    const first = informative[0].text;
+    // If the candidate itself already expands on the headline with >= 4 new tokens, don't prepend the headline twice
+    if (informative[0].complete && informative[0].coverage >= 0.5 && first.length >= headline.length + 16) {
+        return first;
+    }
     const sep = /[.!?]$/.test(headline) ? ' ' : '. ';
-    return `${headline}${sep}${extra}`;
+    return `${headline}${sep}${first}`;
 }
 
 function buildEventTitle(rawTitle, { authoritative = false } = {}) {
@@ -1035,20 +1092,46 @@ function describeCorroboration(evidenceState, confidence, sourceDiversity) {
     return `Developing — ${sourceDiversity || 1} reporting origin (needs 2 independent sources to confirm)`;
 }
 
+const NUM_WORD_NORM = { one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9', ten: '10', eleven: '11', twelve: '12' };
+
+function highlightSignature(chip) {
+    return String(chip || '')
+        .toLowerCase()
+        .replace(/^(?:impact|signal):\s*/i, '')
+        .replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/g, m => NUM_WORD_NORM[m] || m)
+        .replace(/\b(?:dead|deaths?)\b/g, 'killed')
+        .replace(/\b(?:wounded)\b/g, 'injured')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
 function extractHighlights(group, representative) {
-    const out = [];
-    if (Array.isArray(representative.structured?.highlights)) out.push(...representative.structured.highlights);
+    const raw = [];
+    if (Array.isArray(representative.structured?.highlights)) raw.push(...representative.structured.highlights);
     for (const a of group) {
         if (Array.isArray(a.triage?.highlights) && a.triage.highlights.length) {
-            out.push(...a.triage.highlights);
+            raw.push(...a.triage.highlights);
         } else {
-            if (a.eventFrame?.impact) out.push(`Impact: ${a.eventFrame.impact}`);
+            if (a.eventFrame?.impact) raw.push(`Impact: ${a.eventFrame.impact}`);
             if (a.eventFrame?.action && (!a.eventFrame?.impact || !a.eventFrame.impact.toLowerCase().includes(a.eventFrame.action))) {
-                out.push(`Signal: ${a.eventFrame.action}`);
+                raw.push(`Signal: ${a.eventFrame.action}`);
             }
         }
     }
-    return [...new Set(out)].slice(0, 4);
+    // Deduplicate case/number-word/synonym variants ("Six killed" vs "6 Dead") and prefer more specific signals ("airstrikes" over "strikes")
+    const sorted = [...new Set(raw)].sort((a, b) => b.length - a.length);
+    const kept = [];
+    const keptSigs = [];
+    for (const item of sorted) {
+        const sig = highlightSignature(item);
+        if (!sig) continue;
+        if (keptSigs.some(prev => prev === sig || (prev.length > sig.length && prev.includes(sig) && item.startsWith('Signal:')))) {
+            continue;
+        }
+        kept.push(item);
+        keptSigs.push(sig);
+    }
+    return kept.slice(0, 4);
 }
 
 function locationKey(a) { return a.location ? `${a.location.country}:${a.location.name}` : null; }
@@ -1105,6 +1188,8 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
         const representative = [...group].sort((a, b) =>
             (b.classification.score || 0) - (a.classification.score || 0) ||
             (b.location?.specificity || 0) - (a.location?.specificity || 0) ||
+            Number(!b.isMediaStub) - Number(!a.isMediaStub) ||
+            Number((b.snippet || '').length >= 45) - Number((a.snippet || '').length >= 45) ||
             a.id.localeCompare(b.id)
         )[0];
 
@@ -1209,6 +1294,7 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
             evidenceIds: supporting.map(a => a.id).sort(),
             description: brief,
             brief,
+            isMediaOnly: group.every(a => a.isMediaStub),
             highlights,
             severityReason,
             scoreBasis: drivers.length ? { id: drivers[0].id, ties: drivers.length } : null,
@@ -1357,6 +1443,33 @@ function finishPipeline(articles, { previous = [], now, history = {}, countryBas
     return { audit, articles, situations: buildSituations(articles, previous, now, { history, countryBaselines }), pipelineVersion: VERSION };
 }
 
+function isFreshForAlert(s, now, { novelIds = null } = {}) {
+    if (!s) return false;
+    const nowMs = Date.parse(now);
+    if (!Number.isFinite(nowMs)) return true;
+    const limitMs = s.confidence === 'authoritative' ? SENSOR_ALERT_FRESHNESS_MS : ALERT_FRESHNESS_MS;
+
+    // 1. Check situation newestEvidenceAt (synthetic unit-test fixtures without timestamps stay eligible)
+    if (s.newestEvidenceAt) {
+        const newestMs = Date.parse(s.newestEvidenceAt);
+        if (Number.isFinite(newestMs) && (nowMs - newestMs) > limitMs) return false;
+    }
+
+    // 2. When novel evidence IDs drove an escalation, require at least one novel article itself to be fresh
+    if (Array.isArray(novelIds) && novelIds.length && Array.isArray(s.topArticles) && s.topArticles.length) {
+        const novelSet = new Set(novelIds);
+        const datedNovel = s.topArticles.filter(a => novelSet.has(a.id) && a.publishedAt);
+        if (datedNovel.length) {
+            const anyFreshNovel = datedNovel.some(a => {
+                const age = nowMs - Date.parse(a.publishedAt);
+                return Number.isFinite(age) && age <= limitMs;
+            });
+            if (!anyFreshNovel) return false;
+        }
+    }
+    return true;
+}
+
 function alertPayloadBase(s, now) {
     return {
         situationId: s.id,
@@ -1370,6 +1483,7 @@ function alertPayloadBase(s, now) {
         type: s.type,
         time: now,
         recordedAt: now,
+        evidenceAt: s.newestEvidenceAt || null,
         evidenceIds: Array.isArray(s.evidenceIds) ? s.evidenceIds : [],
         pipelineVersion: VERSION,
     };
@@ -1405,7 +1519,7 @@ function advanceAlerts(situations, state = {}, { successful = true, now = new Da
         const evidenceIds = Array.isArray(s.evidenceIds) ? s.evidenceIds : [];
 
         if (!old || old.version !== VERSION) {
-            const fireNewCritical = hasBaseline && confirmed && score >= 7.5;
+            const fireNewCritical = hasBaseline && confirmed && score >= 7.5 && isFreshForAlert(s, now);
             next[s.id] = {
                 version: VERSION,
                 baseline: confirmed ? score : 0,
@@ -1435,17 +1549,20 @@ function advanceAlerts(situations, state = {}, { successful = true, now = new Da
 
         // Brand-new confirmation of a Critical (>= 7.5) situation previously tracked as developing
         if (hasBaseline && old.baseline === 0 && score >= 7.5 && (!Array.isArray(old.alerted) || old.alerted.length === 0)) {
-            alerts.push({
-                ...alertPayloadBase(s, now),
-                id: `alert-${hash(`${s.id}:${VERSION}:new-critical:${score}`)}`,
-                kind: 'new-critical',
-                authoritative: s.confidence === 'authoritative',
-                previousScore: null,
-                from: 'developing',
-                to: 'critical',
-                score,
-            });
-            old.alerted = [score];
+            const novelIds = evidenceIds.filter(id => !(old.seen || []).includes(id));
+            if (isFreshForAlert(s, now, { novelIds })) {
+                alerts.push({
+                    ...alertPayloadBase(s, now),
+                    id: `alert-${hash(`${s.id}:${VERSION}:new-critical:${score}`)}`,
+                    kind: 'new-critical',
+                    authoritative: s.confidence === 'authoritative',
+                    previousScore: null,
+                    from: 'developing',
+                    to: 'critical',
+                    score,
+                });
+                old.alerted = [score];
+            }
             old.baseline = score;
             old.seen = [...new Set([...(old.seen || []), ...evidenceIds])];
             old.pending = null;
@@ -1454,27 +1571,34 @@ function advanceAlerts(situations, state = {}, { successful = true, now = new Da
         }
 
         if (score <= old.baseline) { old.pending = null; old.streak = 0; continue; }
+        const novelIds = evidenceIds.filter(id => !(old.seen || []).includes(id));
         if (old.pending !== score) {
             old.pending = score;
             old.streak = 0;
-            old.novel = evidenceIds.some(id => !old.seen.includes(id));
+            old.novel = novelIds.length > 0;
+            old.novelIds = novelIds;
+        } else if (novelIds.length > 0) {
+            old.novel = true;
+            old.novelIds = [...new Set([...(old.novelIds || []), ...novelIds])];
         }
-        old.novel ||= evidenceIds.some(id => !old.seen.includes(id));
         old.streak++;
         if (old.streak >= 2 && old.novel && !old.alerted.includes(score)) {
-            alerts.push({
-                ...alertPayloadBase(s, now),
-                id: `alert-${hash(`${s.id}:${VERSION}:${score}`)}`,
-                kind: 'escalation',
-                previousScore: old.baseline > 0 ? old.baseline : null,
-                from: old.baseline >= 7.5 ? 'critical' : old.baseline >= 4.5 ? 'elevated' : old.baseline ? 'stable' : 'developing',
-                to: s.status,
-                score,
-            });
-            old.alerted.push(score);
+            if (isFreshForAlert(s, now, { novelIds: old.novelIds || novelIds })) {
+                alerts.push({
+                    ...alertPayloadBase(s, now),
+                    id: `alert-${hash(`${s.id}:${VERSION}:${score}`)}`,
+                    kind: 'escalation',
+                    previousScore: old.baseline > 0 ? old.baseline : null,
+                    from: old.baseline >= 7.5 ? 'critical' : old.baseline >= 4.5 ? 'elevated' : old.baseline ? 'stable' : 'developing',
+                    to: s.status,
+                    score,
+                });
+                old.alerted.push(score);
+            }
             old.baseline = score;
             old.seen = [...new Set([...old.seen, ...evidenceIds])];
             old.pending = null;
+            old.novelIds = [];
             old.streak = 0;
         }
     }
@@ -1507,6 +1631,7 @@ function advanceAlerts(situations, state = {}, { successful = true, now = new Da
             leadEntry.pending = null;
             leadEntry.streak = 0;
         }
+        if (!isFreshForAlert(lead, now)) continue;
         alerts.push({
             ...alertPayloadBase(lead, now),
             id: `alert-${hash(`front:${frontKey}:${VERSION}:${story.kind}`)}`,
@@ -1542,6 +1667,8 @@ module.exports = {
     VERSION,
     WINDOW_MS,
     NEWS_RIVER_WINDOW_MS,
+    ALERT_FRESHNESS_MS,
+    SENSOR_ALERT_FRESHNESS_MS,
     canonicalUrl,
     canonicalizeIncidentKey,
     buildEventTitle,

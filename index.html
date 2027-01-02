@@ -6,8 +6,10 @@
   <meta name="author" content="Victor Jotham Ashioya" />
   <meta name="description" content="Follow geopolitical events and crises on a world map, inspect source evidence, track evolving stories and score your forecasts. Runs without API keys." />
   <title>Global Activity Monitor — OSINT Watch Floor</title>
-  <link id="appFavicon" rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-  <link rel="shortcut icon" type="image/svg+xml" href="./assets/favicon.svg" />
+  <link rel="icon" href="./favicon.ico" sizes="any" />
+  <link id="appFavicon" rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png" />
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -49,9 +51,15 @@
           <div class="notif-controls">
             <div class="notif-control-row">
               <button id="soundToggleBtn" type="button" class="mini-btn" aria-pressed="false">Sound: Off</button>
-              <button id="testPingBtn" type="button" class="mini-btn" title="Preview radar alert chime">Test Ping</button>
+              <button id="testPingBtn" type="button" class="mini-btn" title="Preview watch-floor radar chime">Test Ping</button>
               <button id="notifToggleBtn" type="button" class="mini-btn" aria-pressed="false">Desktop: Off</button>
-              <button id="forecastPingBtn" type="button" class="mini-btn active" aria-pressed="true" title="Soft chime when a tracked forecast matches new evidence or becomes due">Forecasts</button>
+              <button id="desktopModeBtn" type="button" class="mini-btn hidden" title="Show browser slide-in banners always or only when tab is in background">Always</button>
+              <button id="forecastPingBtn" type="button" class="mini-btn active" aria-pressed="true" title="Alert when a tracked forecast matches new evidence or becomes due">Forecasts</button>
+            </div>
+            <div class="notif-vol-row">
+              <label for="soundVolumeSlider" class="vol-label">Vol</label>
+              <input id="soundVolumeSlider" type="range" class="vol-slider" min="20" max="100" step="5" value="75" aria-label="Alert sound volume" />
+              <span id="soundVolumeVal" class="vol-val mono-num">75%</span>
             </div>
             <div id="alertScopeBar" class="notif-scope-bar" role="group" aria-label="Alert threshold filter">
               <button type="button" class="scope-pill active" data-alert-scope="all" aria-pressed="true">All</button>
@@ -92,8 +100,8 @@
       </div>
     </header>
 
-    <!-- Live Pop-up Escalation Toast Banner (anchored cleanly under top nav) -->
-    <div id="escalationToast" class="escalation-toast hidden" role="status" aria-live="polite"></div>
+    <!-- Live Slide-In Notification Toast Stack (Forecast / Escalation / Critical / Watched) -->
+    <div id="toastStack" class="toast-stack" role="region" aria-live="polite" aria-label="Watch-floor live notifications"></div>
 
     <!-- MAIN 3-COLUMN WORKSPACE -->
     <main class="workspace" id="workspace">

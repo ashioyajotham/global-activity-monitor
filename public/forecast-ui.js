@@ -120,7 +120,7 @@
     try {
       const at = now(), all = rows();
       let changed = false;
-      const signalQuestions = [];
+      const signalEvents = [];
 
       for (const r of all) {
         if (r.resolution) continue;
@@ -130,7 +130,9 @@
           localStorage.setItem(historyKey(r.id), JSON.stringify(next));
           if (next.length > old.length) {
             changed = true;
-            signalQuestions.push(r.question);
+            const addedCount = next.length - old.length;
+            const latestNew = next[0]?.title || '';
+            signalEvents.push({ reason: 'evidence', count: addedCount, question: r.question, latestHeadline: latestNew });
           }
         }
         const nextTraj = Forecast.updateTrajectory(r, feed, at);
@@ -140,12 +142,19 @@
         }
         if (Forecast.status(r, at) === 'due' && !notifiedDueIds.has(r.id)) {
           notifiedDueIds.add(r.id);
-          if (observedOnce) signalQuestions.push(`Due to resolve: ${r.question}`);
+          if (observedOnce) signalEvents.push({ reason: 'due', count: 1, question: r.question, latestHeadline: '' });
         }
       }
 
-      if (signalQuestions.length && observedOnce) {
-        window.GAMNotify?.onForecastSignal?.({ count: signalQuestions.length, question: signalQuestions[0] });
+      if (signalEvents.length && observedOnce) {
+        const primary = signalEvents[0];
+        const totalUpdates = signalEvents.reduce((sum, ev) => sum + (ev.count || 1), 0);
+        window.GAMNotify?.onForecastSignal?.({
+          count: totalUpdates,
+          question: primary.question,
+          reason: primary.reason,
+          latestHeadline: primary.latestHeadline,
+        });
       }
       if (feed.length > 0) observedOnce = true;
 

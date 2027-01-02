@@ -167,6 +167,38 @@ function stripTrailingPublisher(title, publisherName) {
     return title.replace(new RegExp(`\\s+[-–—|]\\s+${escaped}$`, 'i'), '').trim();
 }
 
+const MEDIA_ICON_LEAD_RE = /^(?:[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F▶►•·]+\s*)+/u;
+const MEDIA_RUBRIC_COLON_RE = /^(?:WATCH\s+LIVE|LIVE\s+VIDEO|IN\s+VIDEO|IN\s+PICTURES|WATCH|VIDEO|PHOTOS?|LISTEN|AUDIO|CLIPS?)\s*[:\-–—|]\s*(?=.{14})/i;
+const MEDIA_RUBRIC_BARE_WATCH_RE = /^(?:WATCH\s+LIVE|LIVE\s+VIDEO|WATCH|VIDEO)\s+(?=(?:["'‘“]|[A-Z]))/i;
+const MEDIA_URL_RE = /\/(?:videos?|watch|av|gallery|clips?)\//i;
+
+function stripMediaDecorators(rawTitle, url = '') {
+    let t = cleanText(rawTitle || '', 260);
+    let isMediaStub = MEDIA_URL_RE.test(String(url || ''));
+    const hadLeadingIcon = MEDIA_ICON_LEAD_RE.test(t);
+    if (hadLeadingIcon) {
+        if (/^[🎥📹🎬📺📸📷▶►]/u.test(t)) isMediaStub = true;
+        t = t.replace(MEDIA_ICON_LEAD_RE, '').trim();
+    }
+    if (MEDIA_RUBRIC_COLON_RE.test(t)) {
+        isMediaStub = true;
+        t = t.replace(MEDIA_RUBRIC_COLON_RE, '').trim();
+    } else if (hadLeadingIcon && MEDIA_RUBRIC_BARE_WATCH_RE.test(t)) {
+        isMediaStub = true;
+        t = t.replace(MEDIA_RUBRIC_BARE_WATCH_RE, '').trim();
+    }
+    // Strip any second icon after rubric ("WATCH: 🎥 ...")
+    if (MEDIA_ICON_LEAD_RE.test(t)) t = t.replace(MEDIA_ICON_LEAD_RE, '').trim();
+    // Unwrap whole-title direct quote captions on media/video clips while preserving inline attributed quotes
+    if (isMediaStub) {
+        const quoted = t.match(/^(?:["“‘'])(.{15,})(?:["”’'])$/);
+        if (quoted && !/["“”]/.test(quoted[1])) {
+            t = quoted[1].trim();
+        }
+    }
+    return { title: t, isMediaStub };
+}
+
 function parseXmlItems(parsed, feed, rawXml = '') {
     const { validDate } = require('./pipeline');
     const feedObj = typeof feed === 'string' ? { name: feed } : (feed || { name: 'RSS' });
@@ -176,7 +208,8 @@ function parseXmlItems(parsed, feed, rawXml = '') {
         const gnews = isGoogleNews ? extractGnewsSource(item, domainMap) : { name: '', domain: '' };
         const sourceName = gnews.name || feedObj.name;
         const rawTitle = cleanText(item.title || '', 260);
-        const title = isGoogleNews && gnews.name ? stripTrailingPublisher(rawTitle, gnews.name) : rawTitle;
+        const dePub = isGoogleNews && gnews.name ? stripTrailingPublisher(rawTitle, gnews.name) : rawTitle;
+        const { title, isMediaStub } = stripMediaDecorators(dePub, item.link || '');
         const categories = (Array.isArray(item.categories) ? item.categories : [])
             .map(c => typeof c === 'string' ? c : (c && typeof c._ === 'string' ? c._ : ''))
             .map(c => cleanText(c, 80))
@@ -191,6 +224,7 @@ function parseXmlItems(parsed, feed, rawXml = '') {
             categories,
             _sourceKind: feedObj.kind || 'regional',
             _sourceRegion: feedObj.region || 'Global',
+            ...(isMediaStub ? { _isMediaStub: true } : {}),
             ...(gnews.domain ? { _sourceDomain: gnews.domain } : {}),
         };
     });
@@ -228,8 +262,9 @@ function parseTelegramHtml(html, feed) {
         }
 
         const slug = postId.split('/')[0].toLowerCase();
+        const dec = stripMediaDecorators(title, `https://t.me/${postId}`);
         items.push({
-            title: cleanText(title, 240),
+            title: cleanText(dec.title, 240),
             link: `https://t.me/${postId}`,
             source: feedObj.name,
             pubDate: validDate(m[3]),
@@ -238,6 +273,7 @@ function parseTelegramHtml(html, feed) {
             categories: ['osint'],
             _sourceKind: feedObj.kind || 'osint',
             _sourceRegion: feedObj.region || 'OSINT',
+            ...(dec.isMediaStub ? { _isMediaStub: true } : {}),
             _sourceDomain: `t.me/${slug}`,
         });
     }
@@ -394,6 +430,7 @@ function cleanText(text, maxLen = 300) {
 function cleanSnippet(text) {
     const stripped = String(text || '')
         .replace(/<[^>]*>/g, ' ')
+        .replace(/\bThe post\b[^.!?]{0,240}\bappeared first on\b[^.!?]{0,80}[.!?]?/gi, '')
         .replace(/\bRead Full Article at\s+\S+/gi, '')
         .replace(/\bContinue reading\b.*$/i, '')
         .replace(/^[A-Z][a-z]+\s+[A-Z][a-z]+\s+on\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\/\d{1,2}\/\d{4}\s+-\s+\d{1,2}:\d{2}\s+/i, '')
@@ -417,6 +454,7 @@ module.exports = {
     MAX_INTERVAL_MS,
     parseExtraFeeds,
     getActiveFeeds,
+    stripMediaDecorators,
     parseXmlItems,
     parseTelegramHtml,
     computeAdaptiveIntervalMs,

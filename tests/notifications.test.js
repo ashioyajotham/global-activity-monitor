@@ -312,3 +312,93 @@ test('Notifications tab title, SVG favicon badge, and ?sit= deep-link utilities 
         '5.0 → 8.2/10'
     );
 });
+
+test('advanceAlerts and diffWatchedActivities block 10h-old late-crawled articles from firing false live alerts while advancing baseline', () => {
+    const stale10h = '2027-01-01T22:00:00Z'; // 10h before t0 (2027-01-02T08:00:00Z)
+    const fresh1h = '2027-01-02T07:10:00Z';
+
+    const seed = makeSit({ id: 'sit-seed', score: 5.0, newestEvidenceAt: fresh1h, evidenceIds: ['a1', 'a2'] });
+    let state = advanceAlerts([seed], {}, { now: t0 }).state;
+
+    // 1. Late-crawled 10h-old critical story must NOT fire new-critical
+    const staleCrit = makeSit({
+        id: 'sit-stale-crit', score: 8.4, status: 'critical', newestEvidenceAt: stale10h, evidenceIds: ['old-1', 'old-2'],
+    });
+    let res = advanceAlerts([seed, staleCrit], state, { now: t1 });
+    assert.equal(res.alerts.length, 0);
+    assert.equal(res.state['sit-stale-crit'].baseline, 8.4);
+
+    // 2. Late-crawled 10h-old article joining an existing fresh cluster and bumping score must NOT fire escalation
+    const staleBump = makeSit({
+        id: 'sit-seed', score: 7.9, status: 'critical', newestEvidenceAt: fresh1h,
+        evidenceIds: ['a1', 'a2', 'old-3'],
+        topArticles: [
+            { id: 'a1', publishedAt: fresh1h },
+            { id: 'old-3', publishedAt: stale10h },
+        ],
+    });
+    res = advanceAlerts([staleBump], res.state, { now: t1 });
+    res = advanceAlerts([staleBump], res.state, { now: t2 });
+    assert.equal(res.alerts.length, 0, '10h-old novel driving article must not fire escalation');
+    assert.equal(res.state['sit-seed'].baseline, 7.9, 'baseline silently advances');
+
+    // 3. Fresh (<4h) novel escalation DOES fire and includes evidenceAt
+    const freshBump = makeSit({
+        id: 'sit-seed', score: 8.8, status: 'critical', newestEvidenceAt: t2,
+        evidenceIds: ['a1', 'a2', 'old-3', 'fresh-4'],
+        topArticles: [
+            { id: 'fresh-4', publishedAt: t2 },
+        ],
+    });
+    res = advanceAlerts([freshBump], res.state, { now: t2 });
+    res = advanceAlerts([freshBump], res.state, { now: t3 });
+    assert.equal(res.alerts.length, 1);
+    assert.equal(res.alerts[0].kind, 'escalation');
+    assert.equal(res.alerts[0].evidenceAt, t2);
+
+    // 4. Watchlist diff also suppresses 10h-old late-confirmed stories
+    const prevIdx = Notifications.snapshotActivityIndex([
+        { id: 'ke-old', score: 5.0, evidenceState: 'developing', theater: { code: 'KE' } },
+    ]);
+    const wl = Notifications.toggleWatch([], { kind: 'country', code: 'KE', label: 'Kenya' }).list;
+    const staleWatchHits = Notifications.diffWatchedActivities(
+        prevIdx,
+        [{ id: 'ke-old', score: 7.0, evidenceState: 'confirmed', newestEvidenceAt: stale10h, theater: { code: 'KE' } }],
+        wl,
+        t1
+    );
+    assert.equal(staleWatchHits.length, 0);
+});
+
+test('Notifications persists clamped volume and desktopMode and formats distinct Forecast vs Escalation desktop banners', () => {
+    const store = memoryStorage();
+    const saved = Notifications.savePrefs({ soundEnabled: true, volume: 1.5, desktopEnabled: true, desktopMode: 'background' }, store);
+    assert.equal(saved.volume, 1.0);
+    assert.equal(saved.desktopMode, 'background');
+    const reloaded = Notifications.loadPrefs(store);
+    assert.equal(reloaded.volume, 1.0);
+    assert.equal(reloaded.desktopMode, 'background');
+    assert.equal(Notifications.clampVolume(0.05), 0.2);
+
+    const fcEv = Notifications.formatDesktopNotification({
+        id: 'fc-1', kind: 'forecast', forecastReason: 'evidence', count: 2,
+        eventTitle: 'Will a ceasefire hold by Friday?', latestHeadline: 'Envoys resume talks in Muscat',
+    });
+    assert.equal(fcEv.title, 'GAM · FORECAST UPDATE');
+    assert.match(fcEv.body, /Will a ceasefire hold by Friday\?/);
+    assert.match(fcEv.body, /Envoys resume talks in Muscat/);
+
+    const fcDue = Notifications.formatDesktopNotification({
+        id: 'fc-2', kind: 'forecast', forecastReason: 'due',
+        eventTitle: 'Will oil cross $120?',
+    });
+    assert.equal(fcDue.title, 'GAM · FORECAST DUE');
+    assert.match(fcDue.body, /Ready to resolve/);
+
+    const esc = Notifications.formatDesktopNotification({
+        id: 'esc-1', kind: 'escalation', previousScore: 5.2, score: 8.1,
+        eventTitle: 'Airstrikes hit port infrastructure', region: 'Hodeidah', type: 'Armed Conflict',
+    });
+    assert.equal(esc.title, 'GAM · ESCALATION (5.2 → 8.1/10)');
+    assert.match(esc.body, /Hodeidah/);
+});

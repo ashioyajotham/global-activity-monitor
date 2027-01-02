@@ -192,8 +192,10 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
     for (const file of ['LICENSE', 'NOTICE']) {
         app.get('/' + file, (_, res) => res.type('text/plain').sendFile(path.join(__dirname, file)));
     }
-    app.get('/favicon.ico', (_, res) => res.status(204).end());
+    app.get('/favicon.ico', (_, res) => res.type('image/x-icon').sendFile(path.join(__dirname, 'public', 'favicon.ico')));
     app.get('/favicon.svg', (_, res) => res.type('image/svg+xml').sendFile(path.join(__dirname, 'public', 'favicon.svg')));
+    app.get('/favicon-32x32.png', (_, res) => res.type('image/png').sendFile(path.join(__dirname, 'public', 'favicon-32x32.png')));
+    app.get('/apple-touch-icon.png', (_, res) => res.type('image/png').sendFile(path.join(__dirname, 'public', 'apple-touch-icon.png')));
     app.use('/assets', express.static(path.join(__dirname, 'public'), { dotfiles: 'deny', index: false }));
 
     const cacheSince = db.getState('cacheSince') || now();
