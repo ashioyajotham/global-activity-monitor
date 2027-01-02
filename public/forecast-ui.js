@@ -243,6 +243,7 @@
           <button type="button" class="mini-btn" data-fc="evidence-${escape(r.id)}">Evidence (${reps.length})</button>
           ${!r.resolution ? `<button type="button" class="mini-btn" data-fc="revise-${escape(r.id)}">${openProb == null ? 'Set %' : 'Update %'}</button>` : ''}
           ${!r.resolution ? `<button type="button" class="mini-btn ${st === 'due' ? 'fc-primary' : ''}" data-fc="resolve-${escape(r.id)}">Resolve</button>` : ''}
+          ${!r.resolution ? `<button type="button" class="mini-btn" data-fc="ics-${escape(r.id)}" title="Download offline calendar reminder (.ics) for deadline">Cal .ics</button>` : ''}
         </div>
         ${deleteControls}
       </div>
@@ -575,7 +576,17 @@
     } else if (action.startsWith('evidence-')) renderEvidence(action.slice(9));
     else if (action.startsWith('revise-')) renderRevise(action.slice(7));
     else if (action.startsWith('resolve-')) renderResolve(action.slice(8));
-    else if (action.startsWith('seen-')) {
+    else if (action.startsWith('ics-')) {
+      const rec = read(action.slice(4));
+      if (!rec) return;
+      const ics = Forecast.toIcs(rec, { pageUrl: location.href.split('?')[0] });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar;charset=utf-8' }));
+      link.download = `gam-forecast-${String(rec.id).slice(0, 12)}.ics`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      message.textContent = 'Calendar reminder (.ics) downloaded.';
+    } else if (action.startsWith('seen-')) {
       const rec = read(action.slice(5));
       if (rec) save({ ...rec, reviewed: body.dataset.reviewAt || now() });
       window.observeForecasts(feed);

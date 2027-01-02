@@ -30,6 +30,7 @@ const { monitorEventLoopDelay } = require('node:perf_hooks');
 const db = require('./db');
 const { geocodePlace, isEnabled: geocodingEnabled } = require('./geocoding');
 const { createAdsbClient, parsePointsParam } = require('./adsb');
+const { dispatchOfflineAlerts, renderAlertsAtomXml, describeConfiguredChannels, getNotifierConfig } = require('./notifier');
 
 const PASSWORD = process.env.AUTH_PASSWORD || '';
 const USER = process.env.AUTH_USER || 'monitor';
@@ -162,7 +163,7 @@ function summarizeProviders(sources) {
     return byFamily;
 }
 
-function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, fetchCrisisImpl = fetchCrisisFeeds, triageImpl = triageRawItems, embedImpl = embedArticles, adsbImpl = null, now = () => new Date().toISOString() } = {}) {
+function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, fetchCrisisImpl = fetchCrisisFeeds, triageImpl = triageRawItems, embedImpl = embedArticles, adsbImpl = null, notifyImpl = dispatchOfflineAlerts, now = () => new Date().toISOString() } = {}) {
     const app = express();
     app.disable('x-powered-by');
     const adsbClient = adsbImpl || createAdsbClient({ now: () => Date.parse(now()) || Date.now() });
@@ -229,7 +230,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
             classifier: lastTriage.enabled ? `hybrid:${lastTriage.model}` : 'rules',
             source,
             lastFetch: latest.recordedAt,
-            health: { ...latest.health, cacheSince, stale, providers, news: effectiveNewsHealth, triage: lastTriage },
+            health: { ...latest.health, cacheSince, stale, providers, news: effectiveNewsHealth, triage: lastTriage, offlineAlerts: describeConfiguredChannels() },
         };
     }
 
@@ -371,7 +372,12 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
 
                 broadcast({ type: 'activities_update', ...envelope() });
                 await publishNews();
-                if (alerts.alerts.length) broadcast({ type: 'escalation', escalations: alerts.alerts });
+                if (alerts.alerts.length) {
+                    broadcast({ type: 'escalation', escalations: alerts.alerts });
+                    notifyImpl(alerts.alerts, { db, now: timestamp }).catch(err =>
+                        console.error('[notifier]', describeFetchError(err))
+                    );
+                }
                 return envelope();
             } catch (error) {
                 latest = { ...latest, health: { ...latest.health, status: 'failed', error: describeFetchError(error) } };
@@ -397,11 +403,20 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
         lastFetch: latest.recordedAt,
         providers: summarizeProviders(latest.health?.sources),
         feedDetails: newsHealth.feedDetails || [],
+        offlineAlerts: describeConfiguredChannels(),
     }));
     app.get('/api/stats', (_, res) => res.json(db.getStats()));
     app.get('/api/trends', (_, res) => res.json({ pipelineVersion: VERSION, trends: latest.situations.map(s => ({ id: s.id, name: s.name, points: db.getTrend(s.id, 1, now()) })) }));
     app.get('/api/trends/:id', (req, res) => res.json({ id: req.params.id, pipelineVersion: VERSION, trend: db.getTrend(req.params.id, positive(req.query.days, 7, 30), now()) }));
     app.get('/api/escalations', (req, res) => res.json({ escalations: db.getAlerts(positive(req.query.limit, 50, 200)) }));
+    app.get('/api/alerts.xml', (req, res) => {
+        const cfg = getNotifierConfig();
+        const xml = renderAlertsAtomXml(db.getAlerts(positive(req.query.limit, 50, 100)), {
+            publicUrl: cfg.publicUrl,
+            updatedAt: latest.recordedAt || now(),
+        });
+        res.type('application/atom+xml; charset=utf-8').send(xml);
+    });
     app.get('/api/adsb/mil', async (req, res, next) => {
         const points = parsePointsParam(req.query);
         if (!points) return res.status(400).json({ error: 'Valid points=lat,lng;... or lat & lng query parameters are required' });

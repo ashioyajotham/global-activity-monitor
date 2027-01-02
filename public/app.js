@@ -555,6 +555,12 @@
       : wsConnected ? `WebSocket (${API_BASE || location.origin})` : `REST Poll (${API_BASE || location.origin})`;
     const classifierStr = env?.classifier || (triage.enabled ? `hybrid:${triage.model}` : 'rules');
 
+    const offlineInfo = env?.health?.offlineAlerts || null;
+    const offlineChannels = Array.isArray(offlineInfo?.channels) && offlineInfo.channels.length
+      ? `${offlineInfo.channels.join(' · ')} · Atom`
+      : 'Atom RSS';
+    const atomHref = useStaticSnapshot ? './alerts.xml' : (apiUrl('/api/alerts.xml', false) || './alerts.xml');
+
     el.telemetryBody.innerHTML = `
       <dt>Transport</dt><dd>${escapeHtml(transportStr)}</dd>
       <dt>Last Scan</dt><dd>${escapeHtml(formatRelativeAgo(env?.lastFetch))}</dd>
@@ -563,6 +569,7 @@
       <dt>GDELT Doc</dt><dd>${escapeHtml(gdeltStr)}</dd>
       ${env?.health?.cacheSince ? `<dt>Cache tracked since</dt><dd>${escapeHtml(env.health.cacheSince)}</dd>` : ''}
       <dt>Classifier</dt><dd>${escapeHtml(classifierStr)}</dd>
+      <dt>Offline Alerts</dt><dd>${escapeHtml(offlineChannels)} · <a class="wire-link" href="${escapeHtml(atomHref)}" target="_blank" rel="noopener noreferrer">alerts.xml ↗</a></dd>
       ${IS_DEBUG_MODE ? auditTelemetry(env?.health?.audit, triage) : ''}
       <dt>Situations</dt><dd>${state.activities.length} total</dd>
     `;
@@ -708,8 +715,12 @@
       if (!state.watchlist.length) {
         el.watchlistBar.innerHTML = '<div class="watchlist-hint">Watch any storyline or country (☆) for targeted alerts.</div>';
       } else {
+        const watchedCountries = [...new Set(state.watchlist.filter(w => w.kind === 'country' && w.code).map(w => w.code))];
         el.watchlistBar.innerHTML = `
-          <div class="watchlist-label">Watching (${state.watchlist.length})</div>
+          <div class="watchlist-head">
+            <span class="watchlist-label" style="margin:0">Watching (${state.watchlist.length})</span>
+            ${watchedCountries.length ? `<button type="button" id="copyWatchEnvBtn" class="mini-btn" data-watch-env="ALERT_WATCH_COUNTRIES=${escapeHtml(watchedCountries.join(','))}" title="Copy ALERT_WATCH_COUNTRIES for Phase 2 offline push">Copy env</button>` : ''}
+          </div>
           <div class="watchlist-chips">${state.watchlist.map(w => `
             <span class="watch-chip">
               <span>${w.kind === 'story' ? '◆' : '◎'} ${escapeHtml(w.label)}</span>
@@ -1034,7 +1045,8 @@
     const spillN = members.length - coreN;
     const totalCount = story.count || members.length;
     const hiddenUnpinned = Math.max(0, totalCount - members.filter(m => !m.visibility || m.visibility === 'active').length);
-    const changes = story.previousType ? `Previously ${escapeHtml(story.previousType)} · ${escapeHtml(formatRelativeAgo(story.changedAt))}` : '';
+    const fmtAgo = iso => typeof formatRelativeAgo === 'function' ? formatRelativeAgo(iso) : (relativeTime(iso) === 'now' ? 'just now' : `${relativeTime(iso)} ago`);
+    const changes = story.previousType ? `Previously ${escapeHtml(story.previousType)} · ${escapeHtml(fmtAgo(story.changedAt))}` : '';
     const parentLead = story.parentStoryId
       ? state.activities.find(a => a.storyline?.id === story.parentStoryId && a.id === a.storyline.leadId) ||
         state.activities.find(a => a.storyline?.id === story.parentStoryId)
@@ -1058,7 +1070,7 @@
         </div>
       </div>
       <strong>Lead · ${escapeHtml(story.type)}</strong>
-      <div class="mono-muted" style="margin:2px 0 4px">${coreN} core${spillN ? ` · ${spillN} spillover` : ''}${hiddenUnpinned ? ` (${hiddenUnpinned} unpinned)` : ''} · ${escapeHtml(story.reason)} · ${escapeHtml(formatRelativeAgo(story.changedAt || story.since))}</div>
+      <div class="mono-muted" style="margin:2px 0 4px">${coreN} core${spillN ? ` · ${spillN} spillover` : ''}${hiddenUnpinned ? ` (${hiddenUnpinned} unpinned)` : ''} · ${escapeHtml(story.reason)} · ${escapeHtml(fmtAgo(story.changedAt || story.since))}</div>
       ${changes ? `<div>${changes}</div>` : ''}
       ${story.pending ? `<div>Watching · ${escapeHtml(story.pending)}</div>` : ''}
       ${parentLead ? `<button type="button" class="story-rel-link" data-jump-sit="${escapeHtml(parentLead.id)}">↑ Parent Theater: ${escapeHtml(story.parentStoryLabel || parentLead.storyline?.label || 'Parent')}</button>` : ''}
@@ -3198,7 +3210,16 @@
     state.notifPrefs = Notif.savePrefs({ ...state.notifPrefs, scope: btn.getAttribute('data-alert-scope') });
     renderAlertCenter();
   });
-  el.watchlistBar?.addEventListener('click', e => {
+  el.watchlistBar?.addEventListener('click', async e => {
+    const copyEnv = e.target.closest('#copyWatchEnvBtn');
+    if (copyEnv) {
+      e.stopPropagation();
+      const val = copyEnv.getAttribute('data-watch-env') || '';
+      const ok = await copyTextToClipboard(val);
+      copyEnv.textContent = ok ? 'Copied ✓' : 'Copy failed';
+      setTimeout(() => { if (copyEnv.isConnected) copyEnv.textContent = 'Copy env'; }, 1800);
+      return;
+    }
     const btn = e.target.closest('[data-unwatch-kind]');
     if (!btn) return;
     e.stopPropagation();

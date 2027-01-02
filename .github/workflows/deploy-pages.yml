@@ -54,6 +54,17 @@ jobs:
           GEMINI_EMBEDDING_MODEL: ${{ vars.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-2' }}
           GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
           RELIEFWEB_APPNAME: ${{ vars.RELIEFWEB_APPNAME }}
+          # Optional Phase 2 24/7 Offline Push Notifications (all fail-open no-ops when unset)
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          NTFY_SERVER: ${{ vars.NTFY_SERVER }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          ALERT_MIN_SCORE: ${{ vars.ALERT_MIN_SCORE }}
+          ALERT_WATCH_COUNTRIES: ${{ vars.ALERT_WATCH_COUNTRIES }}
+          ALERT_QUIET_HOURS_UTC: ${{ vars.ALERT_QUIET_HOURS_UTC }}
+          ALERT_PUBLIC_URL: ${{ vars.ALERT_PUBLIC_URL }}
         run: node scripts/build-static.js
 
       - name: Upload Pages artifact

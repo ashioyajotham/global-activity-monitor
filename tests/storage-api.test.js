@@ -95,6 +95,10 @@ test('API uses public allowlist, CORS allowlist, common envelope, and single-fli
         const touchRes = await fetch(origin + '/apple-touch-icon.png');
         assert.equal(touchRes.status, 200);
         assert.match(touchRes.headers.get('content-type'), /image\/png/);
+        const atomRes = await fetch(origin + '/api/alerts.xml');
+        assert.equal(atomRes.status, 200);
+        assert.match(atomRes.headers.get('content-type'), /application\/atom\+xml/);
+        assert.match(await atomRes.text(), /<feed xmlns="http:\/\/www\.w3\.org\/2005\/Atom">/);
         assert.equal((await fetch(origin + '/api/adsb/mil')).status, 400);
         assert.equal((await fetch(origin + '/api/adsb/mil?points=999,10')).status, 400);
         const adsbRes = await fetch(origin + '/api/adsb/mil?points=33.34,44.40&radiusKm=550', { headers: { Origin: 'https://ashioyajotham.github.io' } });

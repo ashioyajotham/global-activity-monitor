@@ -85,10 +85,14 @@ flowchart LR
    - Select any map pin or incident card to inspect severity, verification state (`Confirmed`, `Verified Agency`, `Developing`), **Situation Evolution** (`First seen → Confirmed → Peak → Latest`, plus 30-day country surge when anomalous), 7-day sparkline, and **Supporting Coverage** with independence tags (`Original`, `via Reuters`/`AFP`/`AP`, `Syndicated`, `OSINT`, `Investigative`, `Agency`).
    - Pinned dossiers include one-click **OSINT Coordinate Pivots** pre-centered on the incident's coordinates: **NASA FIRMS** (24h thermal hotspots at `10z`/`11z` for sites, `6z` for areas), **ADS-B Exchange**, **MarineTraffic**, **Google Satellite** (dropping an exact pin on site-specific coordinates), and **OpenStreetMap**.
    - Append `?debug=1` to the URL when troubleshooting to reveal the opt-in **Developer Inspector** (engine provenance, rule vs. Gemini diffs, pin resolution, and local QA flags).
-4. **Watch-Floor Notifications & Deep-Linking**:
-   - The top-center alert center surfaces **Confirmed Escalations** (`previousScore → score/10`), **New Critical (`≥ 7.5`) Confirmed/Agency Events**, **Spillover → Counter-Offensive / Retaliatory Front Promotions**, and **Watched Storyline / Country Updates**.
-   - **Sound is OFF by default** until armed via the 1-click speaker icon or alert popover (`Sound: On` / `Test Ping`, synthesized via Web Audio with a 15s priority cooldown — zero audio asset downloads).
-   - Star (`☆`/`★`) any Storyline or Country to build a browser-local **Watchlist**, filter alerts by **`All` · `Critical ≥7.5` · `Watched`**, receive background tab title `(N) ▲` + radar favicon badges, catch up on missed alerts on return (*While You Were Away*), and share any situation directly with **`Copy link`** (`?sit=<id>`).
+4. **Watch-Floor & 24/7 Offline Notifications**:
+   - **In-Browser Watch Floor**: Freshness-gated (`≤ 4h` news / `≤ 6h` agency sensors) alerts surface **Confirmed Escalations**, **New Critical (`≥ 7.5`) Events**, **Counter-Offensive / Retaliatory Front Promotions**, **Watched Storyline / Country Updates**, and **Forecast Signals** via a top-right slide-in toast stack, distinct desktop OS banners (`Always` or `Bg only`), and Web Audio radar chimes (off by default, with a `20%–100%` volume slider and distinct Forecast vs. Escalation tones).
+   - **24/7 Offline Push (`notifier.js`)**: Runs automatically from both the 20-minute GitHub Actions cron and `server.js` with SQLite idempotent deduplication, burst coalescing, quiet hours (`ALERT_QUIET_HOURS_UTC`), severity threshold (`ALERT_MIN_SCORE=7.5`), and watched countries (`ALERT_WATCH_COUNTRIES` — 1-click **`Copy env`** from your browser Watchlist):
+     - **`ntfy.sh`** *(zero-account iOS/Android/macOS push)*: set secret `NTFY_TOPIC` to any private unguessable topic name and subscribe in the ntfy app — tapping an alert deep-links directly into `?sit=<id>` or `?story=<id>`.
+     - **Telegram Bot**: set `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` for formatted alerts with inline `Open Dossier / Theater SITREP →` buttons.
+     - **Discord / Slack / Generic Webhook**: set `ALERT_WEBHOOK_URL` (auto-formats rich Discord embeds, Slack blocks, or JSON).
+     - **Keyless Atom Feed**: subscribe any RSS reader or automation tool directly to `alerts.xml` (`/api/alerts.xml` or `https://ashioyajotham.github.io/global-activity-monitor/alerts.xml`) — zero secrets required. Verify local config anytime with `npm run test-notify`.
+   - **Offline Forecast Reminders**: Download a standard `.ics` calendar reminder (`Cal .ics`) for any active Forecast deadline directly from the Forecasts ledger.
 
 ---
 
@@ -142,7 +146,7 @@ Open [http://127.0.0.1:4000](http://127.0.0.1:4000). Live reporting requires out
 | Clustering & Storylines | Stemmed IDF cosine clustering, grammatical directed-role coalition/spillover graph, civilian nationality & org filters | Gemini 256d embeddings (`GEMINI_EMBEDDING_MODEL`) & optional `relations` merge |
 | Geography | Offline 34k GeoNames city gazetteer, Natural Earth country polygons, maritime basins | Google Maps Geocoding (`GOOGLE_MAPS_API_KEY`) cached in SQLite |
 | Theater SITREP & Live Mil ADS-B | Evidence-linked conflict/insurgency asset, movement & control-shift extractor (`public/sitrep.js`), Markdown SITREP export, and live `adsb.fi`/`adsb.lol` military transponder proxy (`/api/adsb/mil`) with opt-in map overlay | — *(100% keyless)* |
-| Alerts & Forecasts | Watch-Floor Notifications (Web Audio chimes, Watchlist, Catch-Up Digest, `?sit=` deep-links) & Personal Brier Forecast Ledger | — *(100% local & keyless)* |
+| Alerts & Forecasts | Watch-Floor Notifications (Web Audio chimes + volume slider, Watchlist, slide-in toasts, `?sit=` deep-links), `alerts.xml` Atom feed, & Personal Brier Forecast Ledger (`.ics` deadline reminders) | Optional 24/7 offline push via `NTFY_TOPIC`, `TELEGRAM_BOT_TOKEN`+`TELEGRAM_CHAT_ID`, or `ALERT_WEBHOOK_URL` (`notifier.js`) |
 | Deployment | Local Node server or Dual-Mode GitHub Pages (live WS/REST + 20m static JSON snapshot fallback) | Render / Docker live backend via `MONITOR_API_URL` |
 
 Check the top-right connection badge (**`LIVE · WS`**, **`LIVE · POLL`**, or **`SNAPSHOT`**) for last scan age, provider health, and classifier coverage. See [configuration and deployment](docs/operations.md) for optional keys, storage, and API routes.

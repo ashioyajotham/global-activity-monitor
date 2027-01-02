@@ -20,6 +20,7 @@ const { triageRawItems, triageKey, getConfig: llmConfig } = require('../llm-tria
 const { embedArticles } = require('../embeddings');
 const { geocodePlace, isEnabled: geocodingEnabled } = require('../geocoding');
 const { runPipeline, advanceAlerts, rankNews, classify, normalizeArticle, deduplicate, VERSION } = require('../pipeline');
+const { dispatchOfflineAlerts, renderAlertsAtomXml, describeConfiguredChannels, getNotifierConfig } = require('../notifier');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
@@ -132,8 +133,18 @@ async function main() {
         });
         const coreHealthy = newsResult.health.status !== 'failed';
         const alerts = advanceAlerts(result.situations, db.getState('alertState', {}), { successful: coreHealthy, now: timestamp });
-        const health = { status: coreHealthy ? 'ok' : 'partial', sources, audit: result.audit, triage: triageStats };
+        const health = { status: coreHealthy ? 'ok' : 'partial', sources, audit: result.audit, triage: triageStats, offlineAlerts: describeConfiguredChannels() };
         db.storeCycle(result, health, alerts.state, alerts.alerts, timestamp, gdeltResult.providerResponses || []);
+        if (!dryRun && alerts.alerts.length) {
+            try {
+                const notifyRes = await dispatchOfflineAlerts(alerts.alerts, { db, now: timestamp });
+                if (notifyRes.sent > 0) {
+                    console.log(`[build-static] Dispatched ${notifyRes.sent} offline alert(s) via ${notifyRes.channels.join(', ')}`);
+                }
+            } catch (err) {
+                console.error('[build-static] Offline notify error:', err?.message || err);
+            }
+        }
         if (!dryRun) db.cleanup(30, timestamp);
 
         const cfg = llmConfig();
@@ -173,7 +184,9 @@ async function main() {
         fs.writeFileSync(path.join(DIST, 'data', 'activities.json'), JSON.stringify(activitiesPayload));
         fs.writeFileSync(path.join(DIST, 'data', 'news.json'), JSON.stringify({ news: rankedNews, health: newsResult.health, lastFetch: timestamp }));
         fs.writeFileSync(path.join(DIST, 'data', 'escalations.json'), JSON.stringify({ escalations }));
-        fs.writeFileSync(path.join(DIST, 'data', 'health.json'), JSON.stringify({ status: 'snapshot', pipelineVersion: VERSION, lastFetch: timestamp, providers, feedDetails: newsResult.health.feedDetails || [], audit: result.audit, triage: triageStats }));
+        fs.writeFileSync(path.join(DIST, 'data', 'health.json'), JSON.stringify({ status: 'snapshot', pipelineVersion: VERSION, lastFetch: timestamp, providers, feedDetails: newsResult.health.feedDetails || [], offlineAlerts: describeConfiguredChannels(), audit: result.audit, triage: triageStats }));
+        const notifyCfg = getNotifierConfig();
+        fs.writeFileSync(path.join(DIST, 'alerts.xml'), renderAlertsAtomXml(escalations, { publicUrl: notifyCfg.publicUrl, updatedAt: timestamp }));
 
         console.log(`[build-static] Built dist/ (${result.situations.length} situations, ${rankedNews.length} news items, MONITOR_API_URL=${apiUrl || '<snapshot-mode>'})`);
     } finally {

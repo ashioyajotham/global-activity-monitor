@@ -465,6 +465,62 @@ const Forecast = (() => {
     return items;
   }
 
+  function icsEscape(text) {
+    return String(text || '')
+      .replace(/\\/g, '\\\\')
+      .replace(/\r?\n/g, '\\n')
+      .replace(/,/g, '\\,')
+      .replace(/;/g, '\\;');
+  }
+
+  function icsStamp(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) throw Error('Invalid deadline timestamp.');
+    return d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  }
+
+  function toIcs(record, { pageUrl = 'https://ashioyajotham.github.io/global-activity-monitor/' } = {}) {
+    const r = normalizeRecord(record);
+    if (!r || !r.deadline) throw Error('Valid forecast record required.');
+    const startMs = Date.parse(r.deadline);
+    if (!Number.isFinite(startMs)) throw Error('Invalid forecast deadline.');
+    const endIso = new Date(startMs + 15 * 60000).toISOString();
+    const openPct = r.probability != null ? `${Math.round(r.probability * 100)}% YES` : 'Unscored';
+    const latestP = latestProbability(r);
+    const oddsLine = latestP != null && r.probability != null && Math.round(latestP * 100) !== Math.round(r.probability * 100)
+      ? `Odds: ${openPct} (updated to ${Math.round(latestP * 100)}% YES)`
+      : `Locked odds: ${openPct}`;
+    const descParts = [
+      `GAM Forecast Due: ${r.question}`,
+      oddsLine,
+      r.criteria ? `Criteria: ${r.criteria}` : null,
+      `Resolve in GAM: ${pageUrl}`,
+    ].filter(Boolean);
+    const uid = `${String(r.id || 'forecast').replace(/[^a-zA-Z0-9._-]/g, '')}@global-activity-monitor`;
+    return [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Global Activity Monitor//Forecast Ledger//EN',
+      'CALSCALE:GREGORIAN',
+      'BEGIN:VEVENT',
+      `UID:${uid}`,
+      `DTSTAMP:${icsStamp(new Date().toISOString())}`,
+      `DTSTART:${icsStamp(r.deadline)}`,
+      `DTEND:${icsStamp(endIso)}`,
+      `SUMMARY:${icsEscape('GAM Forecast Due: ' + r.question)}`,
+      `DESCRIPTION:${icsEscape(descParts.join('\n'))}`,
+      `URL:${pageUrl}`,
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      'TRIGGER:-PT15M',
+      `DESCRIPTION:${icsEscape('GAM Forecast due in 15m: ' + r.question)}`,
+      'END:VALARM',
+      'END:VEVENT',
+      'END:VCALENDAR',
+      '',
+    ].join('\r\n');
+  }
+
   return {
     create,
     normalizeRecord,
@@ -486,6 +542,7 @@ const Forecast = (() => {
     parseKeywords,
     exportBundle,
     parseImportBundle,
+    toIcs,
   };
 })();
 

@@ -424,6 +424,13 @@ a { color: inherit; text-decoration: none; }
   color: var(--text-3);
   margin-bottom: 5px;
 }
+.watchlist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+}
 .watchlist-chips {
   display: flex;
   flex-wrap: wrap;
