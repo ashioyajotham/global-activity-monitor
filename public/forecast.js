@@ -1,290 +1,493 @@
 'use strict';
 
-// Pure functions shared by the browser and offline evaluation tests.
+// Pure, keyless personal OSINT Forecasting & Brier Calibration Ledger.
+// Shared directly between browser UI and offline Node unit tests.
 const Forecast = (() => {
+  const STOP = new Set((
+    'will is are was were be been being have has had do does did can could would should may might ' +
+    'the a an and or but if of in on at to for from with by into over under about after before ' +
+    'during between through within next this that these those there here any more again further ' +
+    'continue end happen occur likely what when where how soon day days week weeks hour hours ' +
+    'month months year years today tomorrow tonight january february march april may june july ' +
+    'august september october november december'
+  ).split(' '));
+
   function text(value, max = 1200) {
-    if (typeof value !== 'string' || !value.trim() || value.length > max) throw Error('Enter a non-empty value within the length limit.');
+    if (typeof value !== 'string' || !value.trim() || value.length > max) {
+      throw Error(`Enter a value up to ${max} characters.`);
+    }
     return value.trim();
   }
 
+  function optionalText(value, max = 1200) {
+    if (value == null) return '';
+    const trimmed = String(value).trim();
+    if (trimmed.length > max) throw Error(`Keep notes under ${max} characters.`);
+    return trimmed;
+  }
+
   function stamp(value) {
-    if (!Number.isFinite(Date.parse(value))) throw Error('Choose a valid date and time.');
-    return new Date(value).toISOString();
+    const ms = Date.parse(value);
+    if (!Number.isFinite(ms)) throw Error('Choose a valid date and time.');
+    return new Date(ms).toISOString();
   }
 
-  function create(input, now, id) {
-    const created = stamp(now), deadline = stamp(input.deadline);
-    if (deadline <= created) throw Error('Choose a deadline in the future.');
-    const probability = input.probability;
-    if (!Number.isFinite(probability) || probability < 0 || probability > 1) throw Error('Probability must be between 0 and 100%.');
-    return { id: text(id, 100), created, deadline, probability, question: text(input.question, 300),
-      criteria: text(input.criteria), snapshot: input.snapshot || null, indicators: indicators(input), resolution: null };
-  }
-
-  function resolve(record, outcome, evidence, now) {
-    if (record.resolution) throw Error('This forecast is already closed.');
-    const at = stamp(now);
-    if (!['yes', 'no', 'void'].includes(outcome)) throw Error('Choose an outcome.');
-    if (at < record.created || (at < record.deadline && outcome !== 'yes')) {
-      throw Error('Only an observed Yes can close before the deadline.');
+  function validProbability(value) {
+    if (value === null || value === undefined || value === '') {
+      throw Error('Probability must be between 0% and 100%.');
     }
-    return { ...record, resolution: { at, outcome, evidence: text(evidence) } };
-  }
-
-  function score(record) {
-    if (!Number.isFinite(record.probability)) return null;
-    const outcome = record.resolution?.outcome;
-    if (outcome !== 'yes' && outcome !== 'no') return null;
-    return (record.probability - Number(outcome === 'yes')) ** 2;
-  }
-
-  function status(record, now) {
-    return record.resolution?.outcome || (record.deadline <= stamp(now) ? 'due' : 'open');
-  }
-
-  function summary(rows, now) {
-    const counts = { open: 0, due: 0, yes: 0, no: 0, void: 0 };
-    let total = 0;
-    for (const row of rows) {
-      counts[status(row, now)]++;
-      total += score(row) ?? 0;
+    const p = Number(value);
+    if (!Number.isFinite(p) || p < 0 || p > 1) {
+      throw Error('Probability must be between 0% and 100%.');
     }
-    const n = rows.filter(r => score(r) !== null).length;
-    return { ...counts, n, brier: n ? total / n : null };
+    return Number(p.toFixed(4));
+  }
+
+  function words(value) {
+    return ' ' + String(value || '')
+      .replace(/(?<!south |north |central |latin )\bamerica(?:n)?\b/gi, 'United States')
+      .replace(/\bU\.?S\.?(?:A\b)?(?=\W|$)/g, 'United States')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim() + ' ';
+  }
+
+  function parseKeywords(input) {
+    const raw = Array.isArray(input) ? input : String(input || '').split(/[\n,;]+/);
+    const out = [];
+    const seen = new Set();
+    for (const part of raw) {
+      const clean = String(part || '').trim();
+      if (clean.length < 2 || clean.length > 80) continue;
+      const norm = words(clean).trim();
+      if (norm.length < 2 || seen.has(norm)) continue;
+      seen.add(norm);
+      out.push(clean);
+      if (out.length >= 12) break;
+    }
+    return out;
+  }
+
+  function topicTokens(question) {
+    const normalized = words(question).replace(/\bunited states\b/g, 'usa').trim();
+    if (!normalized) return [];
+    return [...new Set(
+      normalized.split(/\s+/).filter(t => t.length >= 3 && !STOP.has(t) && !/^\d+$/.test(t))
+    )];
+  }
+
+  function stakes(probability) {
+    const p = validProbability(probability);
+    const round3 = v => Math.round((v + 1e-12) * 1000) / 1000;
+    return {
+      ifYes: round3((1 - p) ** 2),
+      ifNo: round3(p ** 2),
+    };
   }
 
   function snapshot(act, scanAt, related = []) {
     if (!act) return null;
     const story = act.storyline;
-    const storyline = story ? { id: story.id, label: story.label, type: story.type,
-      developments: related.filter(a => a.storyline?.id === story.id).map(a => ({
-        id: a.id, region: a.region, headline: a.headline, category: a.type,
-        verification: a.evidenceState, at: a.newestEvidenceAt, articleIds: a.articleIds,
-      })) } : null;
-    return { storyline, id: act.id, region: act.region, category: act.type, headline: act.headline,
-      scanAt, version: act.pipelineVersion, severity: act.score, verification: act.evidenceState,
-      event: act.event, sources: (act.topArticles || []).map(a => ({
-        id: a.id, title: a.title, url: a.url, publishedAt: a.publishedAt,
-      })) };
-  }
-
-  function words(value) {
-    return ' ' + String(value).replace(/(?<!south |north |central |latin )\bamerica(?:n)?\b/gi, 'United States').replace(/\bU\.?S\.?(?:A\b)?(?=\W|$)/g, 'United States')
-      .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ';
-  }
-
-  // Each line is one observable milestone. All phrases joined by + must
-  // occur in the same headline. Never execute user-supplied regular expressions.
-  function indicators(input) {
-    const rules = [];
-    for (const kind of ['toward','away','outcome']) {
-      for (const line of (input[kind] || '').split('\n')) {
-        if (!line.trim()) continue;
-        const terms = line.split('+').map(t => words(t.trim()).trim());
-        if (terms.some(t => t.length < 2) || line.length > 160 || rules.length >= 18)
-          throw Error('Use up to 18 lines of 160 characters. Each phrase needs at least two characters.');
-        rules.push({ kind, terms, label: line.trim() });
-      }
-    }
-    return rules;
-  }
-
-  function signals(r, title) {
-    const headline = words(title);
-    return (r.indicators || []).filter(rule =>
-      rule.terms.every(t => headline.includes(' ' + t + ' ')));
-  }
-
-  const ambiguous = /[?]|\b(?:no|not|never|den(?:y|ies|ied)|false|disputed|unconfirmed|rumou?rs?|may|might|could|would|will|if|plans?|predicts?|expects?|aims?|claims?|reportedly|alleged|ago|anniversary|without)\b|n['’]t\b/i;
-
-  function horizon(question, now) {
-    const start = new Date(stamp(now));
-    const duration = question.match(/\b(?:within|in|over) (?:the )?(?:next )?(\d+|one|two|three|seven) (hour|day|week)s?\b/i);
-    if (duration) {
-      const n = Number(duration[1]) || ({one:1,two:2,three:3,seven:7})[duration[1].toLowerCase()];
-      if (!n || n > 3650) throw Error('Choose an explicit deadline.');
-      return new Date(+start + n * ({hour:1,day:24,week:168})[duration[2].toLowerCase()] * 3600000).toISOString();
-    }
-    const by = question.match(/\b(?:by|before|until|through)\s+(?:the\s+)?([^?!.]+)/i);
-    if (!by && /\b(?:tomorrow|tonight|next week|next month|next year|within)\b/i.test(question))
-      throw Error('Choose a deadline below for this time expression.');
-    if (!by) return new Date(+start + 7*86400000).toISOString();
-    const before = /^before/i.test(by[0]);
-    const raw = by[1].toLowerCase().trim().replace(/(\d)(?:st|nd|rd|th)\b/g,'$1').replace(/,/g,'');
-    const date = raw.match(/^(\d{4})(?:-(\d{2})-(\d{2}))?$/);
-    let year, month, day;
-    if (date) {
-      year = +date[1];
-      month = date[2] ? +date[2] - 1 : before ? 0 : 11;
-      day = date[3] ? +date[3] : before ? 1 : 31;
-    } else {
-      const parts = raw.match(/^(?:(\d{1,2}) ([a-z]+)|([a-z]+) (\d{1,2}))(?: (\d{4}))?$/);
-      if (!parts) throw Error('Set the deadline below to clarify the time window.');
-      year = parts[5] ? +parts[5] : null;
-      const name = parts[2] || parts[3];
-      month = 'january february march april may june july august september october november december'
-        .split(' ').findIndex(m => m === name || m.slice(0,3) === name);
-      day = +(parts[1] || parts[4]);
-    }
-    const end = y => {
-      const d = new Date(y,month,day);
-      if (d.getDate() !== day || d.getMonth() !== month || d.getFullYear() !== y) throw Error('Check the calendar date.');
-      if (!before) d.setDate(day+1);
-      return +d - 1;
+    const storyline = story ? {
+      id: story.id,
+      key: story.key || null,
+      label: story.label,
+      type: story.type,
+      developments: (Array.isArray(related) ? related : [])
+        .filter(a => a.storyline?.id === story.id)
+        .map(a => ({
+          id: a.id,
+          region: a.region,
+          headline: a.eventTitle || a.headline,
+          category: a.type,
+          verification: a.evidenceState,
+          at: a.newestEvidenceAt,
+          articleIds: a.articleIds || [],
+        })),
+    } : null;
+    return {
+      storyline,
+      id: act.id,
+      region: act.region,
+      countryCode: act.theater?.code || null,
+      category: act.type,
+      headline: act.eventTitle || act.headline,
+      scanAt: scanAt || null,
+      version: act.pipelineVersion || null,
+      severity: act.score != null && Number.isFinite(Number(act.score)) ? Number(act.score) : null,
+      verification: act.evidenceState || null,
+      sources: (act.topArticles || []).map(a => ({
+        id: a.id,
+        title: a.title,
+        url: a.url,
+        publishedAt: a.publishedAt,
+      })),
     };
-    let time = end(year ?? start.getFullYear());
-    if (!year && time <= +start) time = end(start.getFullYear()+1);
-    return new Date(time).toISOString();
   }
 
-  function topic(question) {
-    const stop = new Set(('will is are the an a be has have of likely what when could would can does do by in next within days day weeks hours year ' +
-      'there to before after on happen for this that any more again and or with from at how soon over another further continue end ' +
-      'january february march april may june july august september october november december').split(' '));
-    const subject = question.replace(/\b(?:by|before|until|through|within)\s+(?:the\s+)?(?:next\s+)?(?:\d|january|february|march|april|may|june|july|august|september|october|november|december|seven|one|two|three).*/i,'');
-    const normalized = words(subject).replace(/\bunited states\b/g,'usa');
-    return [...new Set(normalized.trim().split(/\s+/).filter(t => t.length > 1 && !stop.has(t) && !/^\d/.test(t)))];
-  }
-
-  function relevant(r, title) {
-    if (!r.topic?.length || r.watch) return false;
-    const line = words(title).replace(/\bunited states\b/g,'usa');
-    const hits = r.topic.filter(t => line.includes(' ' + t + ' '));
-    if (/\binva(?:de|sion)\b/i.test(r.question)) {
-      const names = r.topic.filter(t => !['invade','invasion','ground','launch','military','stage','start','likely'].includes(t));
-      return names.length > 0 && names.every(t => hits.includes(t)) &&
-        (names.length > 1 || /\b(inva(?:sion|de[sd]?)|strikes?|airstrikes?|troops)\b/i.test(title));
-    }
-    if (r.topic.length === 1) return hits.length > 0 && r.topic[0].length >= 3 && !['usa','war','strike','attack'].includes(r.topic[0]);
-    return hits.length >= Math.max(2, Math.ceil(r.topic.length / 2));
-  }
-
-  function ask(input, now, id, sources) {
-    const created = stamp(now), question = text(input.question,300);
-    const deadline = stamp(input.deadline || horizon(question,created));
+  function create(input, now, id, sources = []) {
+    const created = stamp(now);
+    const deadline = stamp(input.deadline);
     if (deadline <= created) throw Error('Choose a deadline in the future.');
-    const r = { id:text(id,100), question, created, deadline, topic:topic(question), mode:'ask',
-      probability:null, resolution:null, snapshot:input.snapshot || null, indicators:indicators(input),
-      criteria:text(input.criteria?.trim() || question) };
-    // A baseline describes what was already known. It cannot fulfil a future prediction.
-    const prior = { ...r, created:new Date(Date.parse(created)-48*3600000).toISOString(), deadline:created,
-      snapshot:r.snapshot && { ...r.snapshot, sources:[] } };
-    r.baseline = collect(prior,sources,created).slice(0,12);
-    return r;
-  }
+    const question = text(input.question, 300);
+    const probability = validProbability(input.probability);
+    const criteria = optionalText(input.criteria, 1200);
+    const keywords = parseKeywords(input.keywords);
+    const snap = input.snapshot || null;
+    const watch = input.watch && input.watch.id
+      ? { id: String(input.watch.id), key: input.watch.key || null, label: String(input.watch.label || input.watch.id) }
+      : null;
 
-  function brief(r, updates) {
-    const items = [...updates,...(r.baseline || [])];
-    const invasion = /\binva(?:de|sion)\b/i.test(r.question);
-    const watch = invasion ? 'Look for dated reporting of entry by ground forces. A strike alone cannot establish an invasion.' :
-      'Check the event date and whether the report meets the stated criteria.';
-    if (!items.length) return { summary:'No matching dated coverage available. The outcome is unknown.', watch, findings:[] };
-    const seen = new Set(), findings = [];
-    for (const report of items) {
-      const title = report.title;
-      let label = 'Context';
-      if (ambiguous.test(title)) label = 'Uncertain wording';
-      else if (/\b(?:truce|ceasefire) (?:ends|collapses|expires)|\b(?:ends?|breaks?) (?:the )?(?:truce|ceasefire)\b/i.test(title)) label = 'Pause in doubt';
-      else if (/\b(?:ceasefire|truce|withdrawal|calls? off|halted|suspended|cancelled|strikes? end)\b/i.test(title)) label = 'Possible pause';
-      else if (/\b(?:renewed|resumes?|resumed|second wave|fresh strikes|another round|continues?)\b/i.test(title)) label = 'Possible continuation';
-      else if (invasion && /\b(?:air ?strikes?|strikes?|bombardment|bombing)\b/i.test(title)) label = 'Strike coverage';
-      else if (invasion && /\b(?:invades?|ground invasion|troops enter)\b/i.test(title)) label = 'Check for ground entry';
-      if (seen.has(label)) continue;
-      seen.add(label);
-      findings.push({label,report});
+    const record = {
+      version: 2,
+      id: text(id, 100),
+      question,
+      probability,
+      created,
+      deadline,
+      criteria,
+      keywords,
+      topic: topicTokens(question),
+      watch,
+      snapshot: snap,
+      revisions: [],
+      resolution: null,
+      trajectory: snap?.severity != null ? {
+        startScore: snap.severity,
+        peakScore: snap.severity,
+        latestScore: snap.severity,
+        latestAt: created,
+        active: true,
+      } : null,
+      baseline: [],
+      baselineIds: [...new Set((snap?.sources || []).map(s => s.id).filter(Boolean))],
+    };
+
+    // Freeze already-published matching headlines at T=0 so pre-existing news is excluded from future updates.
+    if (Array.isArray(sources) && sources.length) {
+      const priorWindow = {
+        ...record,
+        created: new Date(Date.parse(created) - 48 * 3600000).toISOString(),
+        deadline: created,
+        baselineIds: [],
+        snapshot: snap ? { ...snap, sources: [] } : null,
+      };
+      const found = collect(priorWindow, sources, created, []).slice(0, 10);
+      record.baseline = found;
+      record.baselineIds = [...new Set([...record.baselineIds, ...found.map(f => f.id)])];
     }
-    const pause = seen.has('Possible pause'), ongoing = seen.has('Possible continuation');
-    const summary = seen.has('Pause in doubt') ? 'Reports question whether the pause still holds. Look for evidence of resumed activity.' :
-      seen.has('Check for ground entry') ? 'Coverage mentions ground entry. Verify who entered, where and when before drawing a conclusion.' :
-      pause && ongoing ? 'Coverage mentions both continuation and a possible pause. Check the sequence of events.' :
-      ongoing ? 'Coverage suggests further activity. Its duration remains unclear.' :
-      pause ? 'Coverage suggests a possible pause. A lasting end is unverified.' :
-      seen.has('Strike coverage') ? 'Reports describe strikes. Whether action continues or ends remains unclear.' :
-      'Related reporting is available. The direction remains uncertain.';
-    return {summary, watch, findings};
+
+    return record;
   }
 
-  function assessment(r, items, at) {
-    const milestones = new Map();
-
-    // One milestone per rule. Reprints cannot accumulate weight.
-    for (const report of [...items].sort((a,b) => Date.parse(a.seenAt)-Date.parse(b.seenAt))) {
-      for (const rule of signals(r,report.title)) {
-        const kind = ambiguous.test(report.title) ? 'uncertain' : rule.kind;
-        const key = kind + '/' + rule.label;
-        if (!milestones.has(key)) milestones.set(key, { kind, label:rule.label, report });
-      }
-    }
-    const steps = [...milestones.values()];
-    const has = kind => steps.some(s => s.kind === kind);
-    const positive = has('toward') || has('outcome');
-    let label = 'Monitoring';
-    if (positive && has('away')) label = 'Mixed signals';
-    else if (has('outcome')) label = 'Possible outcome reported';
-    else if (positive) label = 'Early signal toward Yes';
-    else if (has('away')) label = 'Counterevidence reported';
-    else if (has('uncertain')) label = 'Uncertain report';
-    else if (items.length) label = 'Related developments';
-    const due = status(r,at) === 'due';
-    if (due && !has('outcome')) label = 'Deadline passed · outcome unclear';
-    if (r.resolution) label = {yes:'Occurred',no:'Did not occur',void:'Inconclusive'}[r.resolution.outcome];
-    return { label, steps, due };
+  // Backward-compatible loader for existing v1 / legacy Ask GAM records in localStorage.
+  function normalizeRecord(raw) {
+    if (!raw || typeof raw !== 'object' || !raw.id || !raw.question) return null;
+    const hasProb = raw.probability != null && Number.isFinite(Number(raw.probability));
+    return {
+      version: raw.version || 1,
+      id: String(raw.id),
+      question: String(raw.question),
+      probability: hasProb ? Number(raw.probability) : null,
+      legacyUnscored: !hasProb,
+      created: raw.created,
+      deadline: raw.deadline,
+      criteria: typeof raw.criteria === 'string' ? raw.criteria : '',
+      keywords: Array.isArray(raw.keywords) ? raw.keywords : [],
+      topic: Array.isArray(raw.topic) ? raw.topic : topicTokens(raw.question),
+      watch: raw.watch || null,
+      snapshot: raw.snapshot || null,
+      revisions: Array.isArray(raw.revisions) ? raw.revisions : [],
+      resolution: raw.resolution || null,
+      trajectory: raw.trajectory || (raw.snapshot?.severity != null ? {
+        startScore: raw.snapshot.severity,
+        peakScore: raw.snapshot.severity,
+        latestScore: raw.snapshot.severity,
+        latestAt: raw.created,
+        active: true,
+      } : null),
+      baseline: Array.isArray(raw.baseline) ? raw.baseline : [],
+      baselineIds: Array.isArray(raw.baselineIds)
+        ? raw.baselineIds
+        : [...new Set([
+            ...(raw.snapshot?.sources || []).map(s => s.id),
+            ...(raw.baseline || []).map(s => s.id),
+          ].filter(Boolean))],
+      reviewed: raw.reviewed || null,
+    };
   }
 
-  function match(r, act) {
-    const story = act.storyline;
-    if (r.watch) return r.watch.id === (story?.id || act.id);
-    if ((act.id && r.snapshot?.id === act.id) || (story?.id && story.id === r.snapshot?.storyline?.id)) return true;
-    const sides = story?.label?.split(' · ') || [];
-    const q = words(r.question);
-    return sides.length === 2 && sides.every(name => name.trim() && q.includes(words(name)));
+  function status(record, now) {
+    if (record?.resolution?.outcome) return record.resolution.outcome;
+    return record.deadline <= stamp(now) ? 'due' : 'open';
   }
 
-  // Only dated source reports qualify. A related story is never an outcome.
-  function collect(r, activities, now, previous = []) {
-    if (r.resolution) return previous;
-    const seen = new Set([...(r.snapshot?.sources || []).map(s => s.id), ...(r.baseline || []).map(s => s.id),
-      ...previous.map(s => s.id)]);
-    const additions = [];
-    for (const a of activities) {
-      const related = match(r, a);
-      for (const s of a.topArticles || []) {
-        if (!related && !relevant(r,s.title) && !signals(r,s.title).length) continue;
-        const date = Date.parse(s.publishedAt);
-        if (!s.id || !s.title || seen.has(s.id) || !(date > Date.parse(r.created) &&
-            date <= Math.min(Date.parse(now), Date.parse(r.deadline)))) continue;
-        seen.add(s.id);
-        additions.push({ id: s.id, title: s.title, url: s.url, publishedAt: s.publishedAt,
-          seenAt: now, category: a.type, label: a.storyline?.label || a.region,
-          storyId: a.storyline?.id || a.id, verification: a.evidenceState });
-      }
-    }
-    if (!additions.length) return previous;
-    return [...previous, ...additions].sort((a,b) => Date.parse(b.publishedAt)-Date.parse(a.publishedAt)).slice(0, 60);
-  }
-
-  function revise(r, probability, reason, now) {
+  function revise(record, nextProbability, note, now) {
+    if (record.resolution) throw Error('This forecast is already resolved.');
     const at = stamp(now);
-    const revisions = r.revisions || [];
-    if (r.mode === 'ask' || status(r, at) !== 'open' || at <= (revisions.at(-1)?.at || r.created) ||
-        !Number.isFinite(probability) || probability < 0 || probability > 1)
-      throw Error('Revisions require an open forecast and a valid probability.');
-    return { ...r, revisions: [...revisions, { at, probability, reason: text(reason) }] };
+    const prob = validProbability(nextProbability);
+    const cleanNote = optionalText(note, 400);
+    // Allow assigning opening odds to a legacy unscored record cleanly
+    if (record.probability == null) {
+      return { ...record, probability: prob, legacyUnscored: false };
+    }
+    const revisions = Array.isArray(record.revisions) ? record.revisions : [];
+    const lastAt = revisions.at(-1)?.at || record.created;
+    if (at < lastAt) throw Error('Revision time cannot precede an earlier update.');
+    return {
+      ...record,
+      revisions: [...revisions, { at, probability: prob, note: cleanNote }],
+    };
+  }
+
+  // Golden rule: forecasting is hard — decisive real-world developments can settle Yes, No, or Void early.
+  function resolve(record, outcome, note, now) {
+    if (record.resolution) throw Error('This forecast is already resolved.');
+    if (!['yes', 'no', 'void'].includes(outcome)) throw Error('Choose Yes, No, or Void.');
+    const at = stamp(now);
+    if (at < record.created) throw Error('Resolution time cannot precede creation.');
+    return {
+      ...record,
+      resolution: {
+        at,
+        outcome,
+        note: optionalText(note, 1200),
+      },
+    };
+  }
+
+  function score(record) {
+    if (record?.probability == null || !Number.isFinite(Number(record.probability))) return null;
+    const outcome = record.resolution?.outcome;
+    if (outcome !== 'yes' && outcome !== 'no') return null;
+    return Number(((Number(record.probability) - Number(outcome === 'yes')) ** 2).toFixed(6));
+  }
+
+  function latestProbability(record) {
+    const rev = Array.isArray(record?.revisions) ? record.revisions.at(-1) : null;
+    if (rev && Number.isFinite(Number(rev.probability))) return Number(rev.probability);
+    return record?.probability != null && Number.isFinite(Number(record.probability)) ? Number(record.probability) : null;
+  }
+
+  function latestScore(record) {
+    const p = latestProbability(record);
+    if (p == null) return null;
+    const outcome = record?.resolution?.outcome;
+    if (outcome !== 'yes' && outcome !== 'no') return null;
+    return Number(((p - Number(outcome === 'yes')) ** 2).toFixed(6));
+  }
+
+  // Positive = mid-window probability updates improved accuracy; negative = overreaction.
+  function revisionDelta(record) {
+    if (!Array.isArray(record?.revisions) || !record.revisions.length) return null;
+    const opening = score(record);
+    const final = latestScore(record);
+    if (opening == null || final == null) return null;
+    return Number((opening - final).toFixed(4));
+  }
+
+  function skillScore(meanBrier) {
+    if (meanBrier == null || !Number.isFinite(Number(meanBrier))) return null;
+    return Number((1 - Number(meanBrier) / 0.25).toFixed(4));
+  }
+
+  function summary(rows, now) {
+    const counts = { open: 0, due: 0, yes: 0, no: 0, void: 0 };
+    let total = 0;
+    let n = 0;
+    for (const raw of Array.isArray(rows) ? rows : []) {
+      const row = normalizeRecord(raw);
+      if (!row) continue;
+      counts[status(row, now)]++;
+      const s = score(row);
+      if (s !== null) {
+        total += s;
+        n++;
+      }
+    }
+    const brier = n ? Number((total / n).toFixed(4)) : null;
+    return { ...counts, resolved: counts.yes + counts.no + counts.void, n, brier, skill: skillScore(brier) };
   }
 
   function calibration(rows) {
-    const groups = new Map();
-    for (const r of rows) {
-      if (score(r) === null) continue;
-      const pct = Math.round(r.probability * 100);
-      const bin = groups.get(pct) || { pct, total: 0, yes: 0 };
+    const bins = [
+      { label: '0–20%', min: 0, max: 0.2, total: 0, yes: 0, sumP: 0 },
+      { label: '21–40%', min: 0.2, max: 0.4, total: 0, yes: 0, sumP: 0 },
+      { label: '41–60%', min: 0.4, max: 0.6, total: 0, yes: 0, sumP: 0 },
+      { label: '61–80%', min: 0.6, max: 0.8, total: 0, yes: 0, sumP: 0 },
+      { label: '81–100%', min: 0.8, max: 1.01, total: 0, yes: 0, sumP: 0 },
+    ];
+    for (const raw of Array.isArray(rows) ? rows : []) {
+      const r = normalizeRecord(raw);
+      if (!r || score(r) === null) continue;
+      const p = Number(r.probability);
+      const bin = bins.find((b, idx) => (idx === 0 ? p >= b.min && p <= b.max : p > b.min && p <= b.max)) || bins[bins.length - 1];
       bin.total++;
+      bin.sumP += p;
       if (r.resolution.outcome === 'yes') bin.yes++;
-      groups.set(pct, bin);
     }
-    return [...groups.values()].sort((a,b) => a.pct - b.pct);
+    return bins
+      .filter(b => b.total > 0)
+      .map(b => ({
+        label: b.label,
+        total: b.total,
+        yes: b.yes,
+        avgPredictedPct: Math.round((b.sumP / b.total) * 100),
+        actualYesPct: Math.round((b.yes / b.total) * 100),
+      }));
   }
 
-  return { ask, brief, horizon, indicators, signals, assessment, match, collect, revise, calibration, create, resolve, score, status, summary, snapshot };
+  function match(record, act) {
+    if (!record || !act) return false;
+    const story = act.storyline;
+    if (record.watch) {
+      if (record.watch.id && (record.watch.id === story?.id || record.watch.id === act.id)) return true;
+      if (record.watch.key && story?.key && record.watch.key === story.key) return true;
+      return false;
+    }
+    if (record.snapshot) {
+      if (act.id && record.snapshot.id === act.id) return true;
+      if (story?.id && story.id === record.snapshot.storyline?.id) return true;
+      if (story?.key && record.snapshot.storyline?.key && story.key === record.snapshot.storyline.key) return true;
+    }
+    const sides = story?.label?.split(' · ') || [];
+    if (sides.length >= 2) {
+      const q = words(record.question);
+      const matchedSides = sides.filter(name => name.trim() && q.includes(words(name)));
+      if (matchedSides.length >= 2) return true;
+    }
+    return false;
+  }
+
+  function matchesKeywordsOrTopic(record, title) {
+    const line = words(title).replace(/\bunited states\b/g, 'usa');
+    const kws = Array.isArray(record.keywords) ? record.keywords : [];
+    if (kws.length && kws.some(k => line.includes(words(k).replace(/\bunited states\b/g, 'usa')))) {
+      return true;
+    }
+    if (record.watch || record.snapshot?.storyline?.id) return false;
+    const toks = Array.isArray(record.topic) ? record.topic : topicTokens(record.question);
+    if (!toks.length) return false;
+    const hits = toks.filter(t => line.includes(' ' + t + ' '));
+    if (toks.length === 1) return hits.length === 1 && toks[0].length >= 4 && !['war', 'strike', 'attack', 'crisis'].includes(toks[0]);
+    return hits.length >= Math.max(2, Math.ceil(toks.length * 0.6));
+  }
+
+  // Only dated post-creation reports inside the forecast window qualify. Never auto-resolves.
+  function collect(record, activities, now, previous = []) {
+    if (!record || record.resolution) return previous;
+    const createdMs = Date.parse(record.created);
+    const upperMs = Math.min(Date.parse(now), Date.parse(record.deadline));
+    if (!Number.isFinite(createdMs) || !Number.isFinite(upperMs)) return previous;
+
+    const seen = new Set([
+      ...(record.baselineIds || []),
+      ...(record.snapshot?.sources || []).map(s => s.id),
+      ...(record.baseline || []).map(s => s.id),
+      ...previous.map(s => s.id),
+    ].filter(Boolean));
+
+    const additions = [];
+    for (const a of Array.isArray(activities) ? activities : []) {
+      const linked = match(record, a);
+      for (const s of a.topArticles || []) {
+        if (!s?.id || !s.title || seen.has(s.id)) continue;
+        if (!linked && !matchesKeywordsOrTopic(record, s.title)) continue;
+        const pubMs = Date.parse(s.publishedAt);
+        if (!Number.isFinite(pubMs) || !(pubMs > createdMs && pubMs <= upperMs)) continue;
+        seen.add(s.id);
+        additions.push({
+          id: s.id,
+          title: s.title,
+          url: s.url || null,
+          publishedAt: s.publishedAt,
+          seenAt: now,
+          category: a.type || null,
+          label: a.storyline?.label || a.region || 'Live Wire',
+          storyId: a.storyline?.id || a.id || null,
+          verification: a.evidenceState || null,
+        });
+      }
+    }
+    if (!additions.length) return previous;
+    return [...previous, ...additions]
+      .sort((a, b) => Date.parse(b.publishedAt || b.seenAt) - Date.parse(a.publishedAt || a.seenAt))
+      .slice(0, 60);
+  }
+
+  function updateTrajectory(record, activities, now) {
+    if (!record || record.resolution) return record?.trajectory || null;
+    if (!record.watch && !record.snapshot) return record.trajectory || null;
+    if (!Array.isArray(activities) || !activities.length) return record.trajectory || null;
+    if (Date.parse(now) > Date.parse(record.deadline)) return record.trajectory || null;
+
+    const matching = activities.filter(a => match(record, a));
+    const prev = record.trajectory || null;
+    if (!matching.length) {
+      if (!prev || prev.active === false) return prev;
+      return { ...prev, active: false, latestAt: now };
+    }
+    const maxScore = Math.max(...matching.map(a => Number(a.score) || 0));
+    if (maxScore <= 0) return prev;
+    const rounded = Number(maxScore.toFixed(1));
+    if (!prev) {
+      return { startScore: rounded, peakScore: rounded, latestScore: rounded, latestAt: now, active: true };
+    }
+    const peakScore = Math.max(prev.peakScore ?? rounded, rounded);
+    if (prev.latestScore === rounded && prev.peakScore === peakScore && prev.active === true) return prev;
+    return { ...prev, peakScore, latestScore: rounded, latestAt: now, active: true };
+  }
+
+  function exportBundle(rows, reportsById = {}) {
+    return {
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      forecasts: (Array.isArray(rows) ? rows : [])
+        .map(normalizeRecord)
+        .filter(Boolean)
+        .map(r => ({ ...r, reports: Array.isArray(reportsById[r.id]) ? reportsById[r.id] : [] })),
+    };
+  }
+
+  function parseImportBundle(rawText) {
+    let parsed;
+    try { parsed = JSON.parse(String(rawText || '')); } catch { throw Error('Invalid JSON file.'); }
+    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.forecasts) ? parsed.forecasts : null;
+    if (!list) throw Error('Unrecognized forecast export format.');
+    const items = [];
+    for (const entry of list) {
+      const { reports, ...rest } = entry && typeof entry === 'object' ? entry : {};
+      const rec = normalizeRecord(rest);
+      if (!rec || !Number.isFinite(Date.parse(rec.created)) || !Number.isFinite(Date.parse(rec.deadline))) continue;
+      items.push({ record: rec, reports: Array.isArray(reports) ? reports.slice(0, 60) : [] });
+    }
+    if (!items.length) throw Error('No valid forecasts found in file.');
+    return items;
+  }
+
+  return {
+    create,
+    normalizeRecord,
+    stakes,
+    status,
+    revise,
+    resolve,
+    score,
+    latestProbability,
+    latestScore,
+    revisionDelta,
+    skillScore,
+    summary,
+    calibration,
+    snapshot,
+    match,
+    collect,
+    updateTrajectory,
+    parseKeywords,
+    exportBundle,
+    parseImportBundle,
+  };
 })();
+
+if (typeof window !== 'undefined') window.Forecast = Forecast;
 if (typeof module !== 'undefined') module.exports = Forecast;

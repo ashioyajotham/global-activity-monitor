@@ -139,6 +139,7 @@ async function main() {
         for (const file of ['LICENSE', 'NOTICE']) {
             fs.copyFileSync(path.join(ROOT, file), path.join(DIST, file));
         }
+        fs.copyFileSync(path.join(ROOT, 'public', 'favicon.svg'), path.join(DIST, 'favicon.svg'));
 
         const apiUrl = (process.env.MONITOR_API_URL || '').trim().replace(/\/+$/, '');
         const rawHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');

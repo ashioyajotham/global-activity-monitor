@@ -386,7 +386,7 @@ function _buildIndex() {
         _index(country.name.toLowerCase(), country, SPECIFICITY.COUNTRY, country.name);
         if (country.abbrevs) {
             for (const abbrev of country.abbrevs) {
-                _index(abbrev.toLowerCase(), country, SPECIFICITY.COUNTRY, country.name);
+                _index(abbrev.toLowerCase(), country, SPECIFICITY.COUNTRY, country.name, { isAbbrev: true, exactAbbrev: abbrev });
             }
         }
         if (country.altNames) {
@@ -452,14 +452,14 @@ function extractCountries(text, { mentions = false } = {}) {
             // Skip false positives where uppercase boilerplate says "CONTACT US"
             text = text.replace(US_PRONOUN_FALSE_POSITIVES, m => m.slice(0, -2) + 'xx');
         }
-        const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const endsWithDot = term.endsWith('.');
-        const pattern = isShortCode
-            ? `\\b${escaped.toUpperCase()}\\b`
-            : endsWithDot
-                ? `\\b${escaped}(?=$|[^A-Za-z0-9])`
-                : `\\b${escaped}\\b`;
-        const regex = new RegExp(pattern, isShortCode ? 'g' : 'gi');
+        const caseSensitive = isShortCode || Boolean(entry.isAbbrev);
+        const rawMatchTerm = entry.isAbbrev ? (entry.exactAbbrev || term.toUpperCase()) : (isShortCode ? term.toUpperCase() : term);
+        const escaped = rawMatchTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const endsWithDot = rawMatchTerm.endsWith('.');
+        const pattern = endsWithDot
+            ? `\\b${escaped}(?=$|[^A-Za-z0-9])`
+            : `\\b${escaped}\\b`;
+        const regex = new RegExp(pattern, caseSensitive ? 'g' : 'gi');
 
         for (const match of text.matchAll(regex)) {
             const start = match.index, end = start + match[0].length;
@@ -564,6 +564,30 @@ function findNearest(lat, lng, maxKm = 800) {
 }
 
 const STATE_MILITARY_ACTORS = new Set(['IDF', 'IRGC']);
+const NON_BELLIGERENT_ACTORS = new Set(['IDF', 'IRGC', 'UN', 'NATO']);
+
+const CIVILIAN_NATIONALITY_HEAD_RE = /^\s+(?:(?:dual|foreign|elderly|young|unarmed|missing|abducted|kidnapped|detained|stranded|evacuated|injured|wounded|slain|killed)\s+)?(?:nationals?|citizens?|residents?|tourists?|travelers?|travellers?|visitors?|workers?|laborers?|labourers?|migrants?|immigrants?|refugees?|students?|journalists?|reporters?|correspondents?|photographers?|doctors?|nurses?|medics?|aid\s+workers?|volunteers?|sailors?|seafarers?|mariners?|crew(?:\s+members?)?|pilots?|passengers?|civilians?|expats?|expatriates?|businessm[ae]n|businesswom[ae]n|executives?|engineers?|pilgrims?|backpackers?|hikers?|climbers?|athletes?|players?|artists?|teachers?|professors?|men|man|women|woman|boys?|girls?|child(?:ren)?|famil(?:y|ies)|couples?|brothers?|sisters?|parents?|mothers?|fathers?|hostages?|captives?|prisoners?|detainees?)\b/i;
+const QUANTIFIER_BEFORE_RE = /\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozens?\s+of|scores?\s+of|hundreds?\s+of|several|multiple|many|at\s+least\s+\d+|a|an)\s+$/i;
+const PASSIVE_VICTIM_AFTER_RE = /^\s+(?:(?:were|was|are|is|have\s+been|has\s+been)\s+)?(?:killed|dead|injured|wounded|hurt|missing|abducted|kidnapped|detained|arrested|evacuated|stranded|rescued|hospitalized|hospitalised)\b/i;
+
+/**
+ * Purely grammatical check distinguishing civilian victim/bystander nationality mentions
+ * ("Indian national killed in Dubai", "British tourist injured", "Two Indians killed in Dubai")
+ * from sovereign state/military/diplomatic participants ("Indian embassy", "US troops").
+ */
+function isCivilianNationalityMention(text, mention, { venueCode = null } = {}) {
+    if (!text || !mention || !mention.isDemonym) return false;
+    if (!Number.isFinite(mention.firstIndex) || !Number.isFinite(mention.endIndex)) return false;
+    const after = text.slice(mention.endIndex);
+    if (CIVILIAN_NATIONALITY_HEAD_RE.test(after)) return true;
+    const surface = text.slice(mention.firstIndex, mention.endIndex);
+    if (venueCode && venueCode !== mention.code && /s$/i.test(surface)) {
+        const before = text.slice(0, mention.firstIndex);
+        if (QUANTIFIER_BEFORE_RE.test(before) && PASSIVE_VICTIM_AFTER_RE.test(after)) return true;
+    }
+    return false;
+}
+
 const _lexemesByCode = new Map();
 
 function _buildLexemes() {
@@ -607,6 +631,8 @@ module.exports = {
     ISO_NUMERIC_NAMES,
     SPECIFICITY,
     STATE_MILITARY_ACTORS,
+    NON_BELLIGERENT_ACTORS,
+    isCivilianNationalityMention,
     extractCountries,
     extractActors,
     actorMentions,

@@ -1440,7 +1440,7 @@
           </dl>
         </div>
 
-        <button class="icon-pill" type="button" id="forecastSituation">Ask GAM about this dossier</button>
+        <button class="icon-pill" type="button" id="forecastSituation">Forecast this</button>
         ${storyPanel(act)}
         ${reviewPanel(act, articles)}
         <div id="dossierTrendSlot"></div>
@@ -2008,9 +2008,9 @@
         kind: 'forecast',
         localOnly: true,
         count,
-        name: question || 'Tracked Ask GAM question updated',
-        eventTitle: question || 'Tracked Ask GAM question matched new reporting',
-        type: 'Ask GAM',
+        name: question || 'Tracked forecast updated',
+        eventTitle: question || 'Tracked forecast matched new reporting',
+        type: 'Forecast',
         recordedAt: nowIso,
         time: nowIso,
       });

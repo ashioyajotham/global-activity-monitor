@@ -539,10 +539,10 @@ const Notifications = (() => {
     }
     if (k === 'forecast') {
       return {
-        badge: '◎ ASK GAM SIGNAL',
+        badge: '◎ FORECAST UPDATE',
         cssClass: 'kind-watched',
         toastClass: 'toast-watched',
-        prefix: 'FORECAST SIGNAL',
+        prefix: 'FORECAST',
       };
     }
     return {

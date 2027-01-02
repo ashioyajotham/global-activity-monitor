@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const { runPipeline, canonicalizeIncidentKey, buildEventTitle } = require('../pipeline');
+const { runPipeline, prepareArticles, finishPipeline, canonicalizeIncidentKey, buildEventTitle } = require('../pipeline');
 const { attachStorylines, extractDirectedRoles, updateTitle } = require('../storylines');
 const { validateEntry } = require('../llm-triage');
 
@@ -541,4 +541,80 @@ test('UI Incidents scope toggle filters All, Standalone, and Site-specific accur
 
     ctx.state.incidentScope = 'site';
     assert.deepEqual(Array.from(ctx.groupCards(items), c => c.lead.id), ['f1', 'd1']);
+});
+
+test('civilian nationality guard blocks fake UAE-India theater, inherits Dubai spillover (keyless & 256d embeddings), and excludes UN/NATO actor fronts', () => {
+    // 1. 100% keyless: "Indian national killed ... in Dubai" must NEVER forge UAE-India,
+    //    and must inherit into active coalition spillover under United Arab Emirates!
+    const keylessItems = [
+        art('United States and Israel launch joint airstrikes on military sites in Tehran, Iran', 90, { url: 'https://bbc.co.uk/c1' }),
+        art('Iran fires retaliatory missiles toward Dubai in United Arab Emirates', 91, { url: 'https://dw.com/c2' }),
+        art('Indian national killed, two injured by air defence interception debris in Dubai', 92, {
+            url: 'https://aljazeera.com/c3',
+            snippet: 'Falling air defence interception debris killed an Indian national and injured two others in Dubai.',
+        }),
+        art('Two Indians killed by falling air defence interception debris in Abu Dhabi', 93, { url: 'https://npr.org/c4' }),
+        art('The UN peacekeeping force in Lebanon began a routine patrol near the southern border', 94, { url: 'https://reuters.com/c5' }),
+        art('NATO air policing mission in Romania intercepts unidentified radar track', 95, { url: 'https://dw.com/c6' }),
+        art('RSF fighters launch artillery attack on army base in Darfur, Sudan', 96, { url: 'https://bbc.co.uk/c7' }),
+    ];
+
+    const keylessSits = runPipeline(keylessItems, { now }).situations;
+    assert.ok(!keylessSits.some(s => s.storyline?.key === 'security/AE/IN'), 'must never forge UAE-India storyline');
+    assert.ok(!keylessSits.some(s => s.storyline?.key === 'actor/LB/UN'), 'UN peacekeeping must not create Lebanon-UN actor front');
+    assert.ok(!keylessSits.some(s => s.storyline?.key === 'actor/RO/NATO'), 'NATO mission must not create Romania-NATO actor front');
+
+    const dubaiDebris = keylessSits.find(s => /Indian national killed/i.test(s.headline));
+    assert.ok(dubaiDebris, 'Dubai debris incident should exist');
+    assert.ok(!dubaiDebris.parties.includes('India'), 'civilian nationality India must not pollute conflict parties');
+    assert.equal(dubaiDebris.storyline?.key, 'coalition/IL/IR/US');
+    assert.equal(dubaiDebris.storyline?.memberRole, 'spillover');
+    assert.equal(dubaiDebris.storyline?.subTheater, 'United Arab Emirates');
+
+    const abuDhabiDebris = keylessSits.find(s => /Two Indians killed/i.test(s.headline));
+    assert.equal(abuDhabiDebris.storyline?.key, 'coalition/IL/IR/US');
+    assert.equal(abuDhabiDebris.storyline?.memberRole, 'spillover');
+
+    // Genuine non-state armed faction storyline (Sudan · RSF) still works intact
+    const sudanRsf = keylessSits.find(s => /RSF fighters/i.test(s.headline));
+    assert.equal(sudanRsf?.storyline?.key, 'actor/SD/RSF');
+
+    // 2. Standalone civilian victim abroad (NO active spillover parent in Thailand) stays standalone
+    const abroad = runPipeline([
+        art('British tourist killed in Bangkok car bomb attack', 97, { url: 'https://bbc.co.uk/th1' }),
+    ], { now }).situations;
+    assert.equal(abroad.length, 1);
+    assert.equal(abroad[0].storyline, undefined);
+
+    // 3. State/military/diplomatic agents ARE preserved as sovereign participants
+    const sovereign = runPipeline([
+        art('US soldiers killed in militant strike on base in Iraq', 98, { url: 'https://dw.com/iq1' }),
+        art('Indian embassy hit in militant rocket attack in Kabul, Afghanistan', 99, { url: 'https://bbc.co.uk/af1' }),
+    ], { now }).situations;
+    assert.equal(sovereign.find(s => /US soldiers/i.test(s.headline))?.storyline?.key, 'security/IQ/US');
+    assert.equal(sovereign.find(s => /Indian embassy/i.test(s.headline))?.storyline?.key, 'security/AF/IN');
+
+    // 4. 256d Embeddings verification: excluding bogus civilian participant `IN` unblocks Tier-2 embedding
+    //    corroboration between Outlet A ("Indian national killed by debris in Dubai") and Outlet B
+    //    ("Iranian missile debris kills one in Dubai interception"), while keeping low-cosine events separate!
+    const embedRaw = [
+        art('Indian national killed, two injured by air defence interception debris in Dubai', 100, { url: 'https://gulfnews.example/e1' }),
+        art('Debris from Iranian missile interception kills one and injures two in Dubai', 101, { url: 'https://reuters.com/e2' }),
+        art('Dubai airport closes runways after unrelated cargo plane fire', 102, { url: 'https://bbc.co.uk/e3' }),
+    ];
+    const pre = prepareArticles(embedRaw, now);
+    const vecDebrisA = new Float32Array([0.92, 0.35, 0.12, 0.05]);
+    const vecDebrisB = new Float32Array([0.90, 0.38, 0.14, 0.04]); // cos ~ 0.999 (>= 0.76)
+    const vecFire = new Float32Array([0.05, 0.10, 0.95, 0.28]);    // cos < 0.30 (< 0.58)
+    const embeddingsById = new Map();
+    for (const a of pre) {
+        if (/Indian national/i.test(a.title)) embeddingsById.set(a.id, vecDebrisA);
+        else if (/Iranian missile/i.test(a.title)) embeddingsById.set(a.id, vecDebrisB);
+        else embeddingsById.set(a.id, vecFire);
+    }
+    const embedRes = finishPipeline(pre, { now, embeddingsById }).situations;
+    const mergedDubai = embedRes.find(s => /interception/i.test(s.headline));
+    assert.ok(mergedDubai, 'Dubai interception incident should exist');
+    assert.equal(mergedDubai.evidenceState, 'confirmed', 'Tier-2 embedding corroboration should merge both Dubai interception outlets');
+    assert.equal(mergedDubai.articleCount, 2);
 });

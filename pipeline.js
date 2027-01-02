@@ -2,7 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const { attachStorylines, updateTitle, focus } = require('./storylines');
-const { extractCountries, extractActors, lookupCountry, countryLexemes, COUNTRIES } = require('./countries-data');
+const { extractCountries, extractActors, lookupCountry, countryLexemes, COUNTRIES, isCivilianNationalityMention } = require('./countries-data');
 const { resolvePlace } = require('./geo-engine');
 const { cosineSimilarity, buildIdfTable, idfCosineSimilarity, clusterTokens, GENERIC_EVENT_STEMS } = require('./embeddings');
 
@@ -217,12 +217,17 @@ function extractEventFrame(title, snippet, countries) {
     }
 
     const action = actionMatch?.[0]?.toLowerCase() || null;
+    const venueCode = primary?.place?.code || locationCode || null;
     return {
         action,
         impact: formattedImpact,
         locationCode,
         place: decision?.place, locationReason, lead, detail,
-        participants: [...new Set(titleCountries.filter(c => !c.isMaritime).map(c => c.code))],
+        participants: [...new Set(
+            titleCountries
+                .filter(c => !c.isMaritime && !isCivilianNationalityMention(lead, c, { venueCode }))
+                .map(c => c.code)
+        )],
         evidence: [action, formattedImpact].filter(Boolean),
     };
 }
@@ -1148,7 +1153,13 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
         });
         const rankScore = signalBreakdown.rawSignal;
 
-        const mentionedCountries = group.flatMap(a => extractCountries(`${a.title} ${a.snippet || ''}`).filter(c => !c.isMaritime).map(c => c.name));
+        const mentionedCountries = group.flatMap(a => {
+            const text = `${a.title} ${a.snippet || ''}`;
+            const venueCode = a.location?.country || null;
+            return extractCountries(text, { mentions: true })
+                .filter(c => !c.isMaritime && !isCivilianNationalityMention(text, c, { venueCode }))
+                .map(c => c.name);
+        });
         const nonStateActors = group.flatMap(a => a.actors || []);
         const explicitActors = group.flatMap(a => a.triage?.actors || a.structured?.actors || []);
         const parties = [...new Set([...explicitActors, ...nonStateActors, ...mentionedCountries])].slice(0, 6);

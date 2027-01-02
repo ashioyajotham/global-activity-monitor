@@ -6,7 +6,8 @@
   <meta name="author" content="Victor Jotham Ashioya" />
   <meta name="description" content="Follow geopolitical events and crises on a world map, inspect source evidence, track evolving stories and score your forecasts. Runs without API keys." />
   <title>Global Activity Monitor — OSINT Watch Floor</title>
-  <link id="appFavicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%227%22%20fill%3D%22%230d1015%22%2F%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%2210.5%22%20fill%3D%22none%22%20stroke%3D%22%232d384b%22%20stroke-width%3D%221.6%22%2F%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%225.5%22%20fill%3D%22none%22%20stroke%3D%22%2338bdf8%22%20stroke-opacity%3D%220.55%22%20stroke-width%3D%221.2%22%2F%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%222.6%22%20fill%3D%22%2322c55e%22%2F%3E%3C%2Fsvg%3E" />
+  <link id="appFavicon" rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
+  <link rel="shortcut icon" type="image/svg+xml" href="./assets/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -49,7 +50,7 @@
               <button id="soundToggleBtn" type="button" class="mini-btn" aria-pressed="false">Sound: Off</button>
               <button id="testPingBtn" type="button" class="mini-btn" title="Preview radar alert chime">Test Ping</button>
               <button id="notifToggleBtn" type="button" class="mini-btn" aria-pressed="false">Desktop: Off</button>
-              <button id="forecastPingBtn" type="button" class="mini-btn active" aria-pressed="true" title="Soft chime on new Ask GAM matches when sound is armed">Ask GAM</button>
+              <button id="forecastPingBtn" type="button" class="mini-btn active" aria-pressed="true" title="Soft chime when a tracked forecast matches new evidence or becomes due">Forecasts</button>
             </div>
             <div id="alertScopeBar" class="notif-scope-bar" role="group" aria-label="Alert threshold filter">
               <button type="button" class="scope-pill active" data-alert-scope="all" aria-pressed="true">All</button>
@@ -68,7 +69,7 @@
           Intel Rail
         </button>
 
-        <button type="button" class="icon-pill" id="forecastBtn" aria-haspopup="dialog">Ask GAM</button>
+        <button type="button" class="icon-pill" id="forecastBtn" aria-haspopup="dialog">Forecasts</button>
         <!-- Mode & Provider Telemetry Popover -->
         <div class="popover-anchor">
           <button id="telemetryBtn" type="button" class="telemetry-pill" aria-expanded="false" aria-controls="telemetryPopover">
@@ -189,8 +190,8 @@
     </nav>
   </div>
   <dialog id="forecastDialog" aria-labelledby="fcTitle">
-    <div class="fc-row"><h2 id="fcTitle">Ask GAM · Forecasts</h2><button type="button" class="icon-pill fc-close" aria-label="Close forecast log">Close</button></div>
-    <p>Private to this browser. Export before clearing site data.</p>
+    <div class="fc-row"><h2 id="fcTitle">Forecasts</h2><button type="button" class="icon-pill fc-close" aria-label="Close forecast ledger">Close</button></div>
+    <p class="fc-sub">Browser-local OSINT calibration ledger · Export JSON anytime.</p>
     <div class="fc-body"></div>
     <div role="status"></div>
   </dialog>

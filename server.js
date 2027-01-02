@@ -191,6 +191,7 @@ function createApp({ fetchGdeltImpl = fetchGdelt, fetchNewsImpl = fetchAllNews, 
         app.get('/' + file, (_, res) => res.type('text/plain').sendFile(path.join(__dirname, file)));
     }
     app.get('/favicon.ico', (_, res) => res.status(204).end());
+    app.get('/favicon.svg', (_, res) => res.type('image/svg+xml').sendFile(path.join(__dirname, 'public', 'favicon.svg')));
     app.use('/assets', express.static(path.join(__dirname, 'public'), { dotfiles: 'deny', index: false }));
 
     const cacheSince = db.getState('cacheSince') || now();

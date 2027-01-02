@@ -1,33 +1,119 @@
 # Global Activity Monitor
 
-**An open-source intelligence monitor for following geopolitical events and crises as they unfold.** Created by [Victor Jotham Ashioya](https://github.com/ashioyajotham).
+**An open-source intelligence (OSINT) watch floor for tracking geopolitical events, crises, and evolving conflict theaters as they unfold — 100% keyless by default.** Created by [Victor Jotham Ashioya](https://github.com/ashioyajotham).
 
 [Open the monitor](https://ashioyajotham.github.io/global-activity-monitor/) · [Read a dossier](docs/guide.md) · [Deploy your own](docs/operations.md) · [Evaluate GAM](evaluation/README.md)
 
 A government announces sanctions. A second report describes a review of military options. A third places a naval vessel off the coast. How many things happened, and what does the evidence actually support?
 
-Global Activity Monitor (GAM) groups related developments into a storyline while keeping each incident's evidence separate. A report about a ship can support its presence off the coast. It cannot confirm a decision to intervene.
+Global Activity Monitor (GAM) groups related developments into dynamic storylines while keeping each incident's evidence, coordinates, and confirmation state strictly separate. A single-source report or a civilian nationality mention never invents a bilateral war, and repeating a headline under a live-blog banner adds zero independent confirmation.
 
 ![Global Activity Monitor showing the incident feed, world map and a Kenyan flood dossier with two reporting origins](docs/monitor.jpg)
 
 *Example dashboard using synthetic reports. The screenshot does not show current conditions.*
 
-## Explore a situation
+---
 
-1. Start in **Storylines** to follow related developments. Switch to **Countries** for a geographic overview or **Incidents** for individual reports grouped by event.
-2. Select a map pin or feed card. The **Situation Dossier** shows sources, severity, location precision and changes in coverage. A country-level pin is approximate.
-3. Expand **Classification audit** to see which rules or model handled a report and which passages supported the decision. Flag mistakes for later review.
-4. Choose **Ask GAM about this dossier** to ask a time-bound question. Inspect the dated headlines, check the inferred deadline and optionally track later developments.
+## Architecture
 
-Storylines use the main action in a headline. A live-blog heading or a second update can mention other countries. For some leadership attacks, a local report can join a single matching bilateral storyline within six hours when the group, leadership role and one participant country agree. Each incident keeps its own evidence. Repeating a long headline under a live-blog heading adds no independent confirmation.
+GAM runs **100% keyless out of the box** using deterministic ingestion, grammatical role parsing, offline gazetteer/polygon geocoding, and stemmed IDF clustering. Optional Gemini triage, 256-dimensional embeddings, and Google Geocoding fail open seamlessly when unconfigured or rate-limited.
 
-**Read the signals separately.** Severity describes reported impact. Composite signal determines feed priority. Confirmation reflects the monitor's sourcing rules. Ask GAM provides a qualitative assessment and leaves probability unestimated.
+```mermaid
+flowchart LR
+    subgraph Sources["Live OSINT Sources"]
+        RSS["RSS News Wires\n(ETag / Cadence Cached)"]
+        GDELT["GDELT Doc API\n(4 Focused English Themes)"]
+        AG["Crisis Agencies\n(USGS · GDACS · NASA EONET)"]
+    end
 
-**Map pins and participants are separate.** GAM checks the headline first. The opening detail can supply a missing venue or refine the same country. A nationality alone does not establish where an attack happened. A report marked “site unverified” can join a storyline while remaining off the map. Open Classification audit to inspect the location decision.
+    subgraph Core["Deterministic Keyless Core (Node.js Worker)"]
+        NORM["Normalize & Deduplicate\n(Origin Independence · Freshness)"]
+        GEO["Offline Geo Engine\n(34k GeoNames · Natural Earth Polygons)"]
+        CLS["Event Classifier & Rubric\n(Continuous Severity · Event Record)"]
+        CLU["Incident Clustering\n(Stemmed IDF Cosine · Disjoint Guards)"]
+        ST["Dynamic Storyline Graph\n(Coalitions · Spillover · Front Promotion)"]
+        AL["Alert State Engine\n(Cold-Boot Safe · Hysteresis)"]
+        NORM --> GEO --> CLS --> CLU --> ST --> AL
+    end
 
-## Run locally
+    subgraph Optional["Optional Enrichment (Fail-Open)"]
+        GEM["Gemini Triage & 256d Embeddings\n(SQLite Permanent Cache)"]
+        GMAP["Google Geocoding Cache"]
+    end
 
-Use Node.js 22 or later and npm. From a fresh checkout, no API key or configuration file is required.
+    subgraph Serve["Persistence & Dual-Mode Transport"]
+        DB[("SQLite monitor.db\nSnapshots · History · Alerts")]
+        API["Express REST + WebSockets\n(Local / Render Live Backend)"]
+        SNAP["Static Snapshot Builder\n(GitHub Pages 20m Fallback)"]
+        DB --> API
+        DB --> SNAP
+    end
+
+    subgraph UI["Tactical Watch-Floor UI (Browser)"]
+        MAP["D3 World Globe\n(Screen-Space Clustering & Spiderfy)"]
+        FEED["Storylines · Countries · Incidents\n(Situation Dossier & 48h Live Wire)"]
+        NOTIF["Watch-Floor Alerts\n(Web Audio Chimes · Watchlist · ?sit=)"]
+        FC["Personal Forecasts Ledger\n(Browser-Local Brier Calibration)"]
+    end
+
+    RSS --> NORM
+    GDELT --> NORM
+    AG --> NORM
+    GEM -.-> CLS
+    GEM -.-> CLU
+    GMAP -.-> GEO
+    AL --> DB
+    API --> UI
+    SNAP --> UI
+```
+
+---
+
+## Explore the Watch Floor
+
+1. **Three Complementary Views**:
+   - **Storylines** *(default)*: Groups multi-party conflicts dynamically into **Coalitions**, **Bilateral Fronts**, **Spillover Sub-Theaters**, **Counter-Offensive / Retaliatory Fronts**, and **Non-State Armed Actor Fronts** (`Sudan · RSF`, `Israel · Hezbollah`). Spillover defensive impacts (air-defense interceptions, airspace closures) automatically inherit into their uniquely active parent conflict without hardcoding theaters, while civilian victim nationalities (`"Indian national killed in Dubai"`) and peacekeeping bodies (`UN`, `NATO`) never invent bogus war fronts.
+   - **Countries**: Consolidates all developments inside each country grouped cleanly by distinct topic so unrelated local events (e.g. a wildfire vs. a diplomatic summit) stay separable.
+   - **Incidents**: Event-first feed with a 3-way scope toggle (**`All`** · **`Standalone`** · **`Sites`**) synced directly with map pins.
+2. **Situation Dossier & Classification Audit**:
+   - Select any map pin or card to inspect severity, verification state (`Confirmed`, `Verified Agency`, `Developing`), 30-day country surge anomaly, coordinates/precision, 7-day sparkline, and supporting primary sources.
+   - Expand **Classification audit** to inspect exact rule vs. model provenance, matched evidence passages, and pin resolution reasoning — or record private local review flags.
+3. **Watch-Floor Notifications & Deep-Linking**:
+   - The top-center alert center surfaces **Confirmed Escalations** (`previousScore → score/10`), **New Critical (`≥ 7.5`) Confirmed/Agency Events**, **Spillover → Counter-Offensive / Retaliatory Front Promotions**, and **Watched Storyline / Country Updates**.
+   - **Sound is OFF by default** until armed via the 1-click speaker icon or alert popover (`Sound: On` / `Test Ping`, synthesized via Web Audio with a 15s priority cooldown — zero audio asset downloads).
+   - Star (`☆`/`★`) any Storyline or Country to build a browser-local **Watchlist**, filter alerts by **`All` · `Critical ≥7.5` · `Watched`**, receive background tab title `(N) ▲` + radar favicon badges, catch up on missed alerts on return (*While You Were Away*), and share any situation directly with **`Copy link`** (`?sit=<id>`).
+
+---
+
+## Forecasts (Personal OSINT Calibration Ledger)
+
+### Aim
+
+Following breaking crises invites **hindsight bias and doom-scrolling amnesia**: headlines swing between *"war imminent"* and *"truce imminent"* daily, and a week later it is easy to forget what you actually expected. **Forecasts** turns live watch-floor intuition into falsifiable, time-boxed probability bets tracked against real dated reporting — helping you measure and improve your own analytical calibration over time.
+
+It is **100% honest and browser-local**: GAM never generates fake AI prophecy text and **never auto-resolves** a forecast from noisy headlines. You lock the odds; GAM watches the feed for dated evidence; you record the final outcome.
+
+### How to Use
+
+1. **Lock a Forecast (Day 0)**:
+   - Click **`Forecasts`** in the top command bar, or click **`Forecast this`** inside any Situation Dossier to auto-link its Storyline/Incident.
+   - Write a falsifiable yes/no question, set **Your Odds (`0%–100%`)** with the slider or quick presets (`10% · 25% · 50% · 75% · 90%`), and inspect the live **Brier Stakes Preview** (`If Yes` vs `If No` — lower is better; `0.250` equals a coin flip).
+   - Choose a horizon (`24h · 48h · 7d · 14d · 30d · Custom`) and optionally expand **Resolution criteria & watch keywords**.
+   - Click **`Lock Forecast`**. GAM freezes Day-0 baseline headlines and the linked storyline's starting severity so pre-existing news never masquerades as new post-creation evidence.
+2. **Track Evidence & Update Odds (During the Window)**:
+   - While GAM runs, it passively collects **only post-creation dated reports** (`created < publishedAt <= deadline`) matching your linked storyline, keywords, or question topic, and records the theater's severity trajectory (`start → peak → latest`).
+   - Unread reports and due deadlines highlight **`Forecasts · N`** in the top bar (and optionally play a soft watch-floor chime when sound is armed).
+   - Click **`Update %`** anytime to log a mid-window probability revision with a short note — your original opening odds stay locked for official calibration.
+3. **Resolve & Review Calibration (At Deadline — or Early)**:
+   - Forecasting is hard: a real-world crisis can settle in a day or drag out a month. Click **`Resolve`** at the deadline — or **early** whenever real-world events decisively settle or void the question — to review the window's collected dated headlines and severity trajectory, then record **`Yes`**, **`No`**, or **`Void`**.
+   - **Post-Mortem & Track Record**: Each resolved forecast displays your **Opening Brier Score**, **Brier Skill Score** (`% vs coin flip`), and **Revision Value** (`Opening → Final` delta showing whether mid-window updates improved accuracy or overreacted). Once `3+` binary forecasts are scored, an expandable **5-bucket Calibration Table** compares your predicted percentages against actual hit rates.
+   - Manage your ledger cleanly with inline 2-step **Delete** and **Export / Import JSON** backups.
+
+---
+
+## Run Locally
+
+Requires **Node.js 22+** and `npm`. Zero API keys or `.env` files are needed.
 
 ```sh
 git clone https://github.com/ashioyajotham/global-activity-monitor.git
@@ -36,29 +122,34 @@ npm ci
 npm start
 ```
 
-Open [localhost on port 4000](http://127.0.0.1:4000). Live reporting requires network access. The [offline evaluation suite](evaluation/README.md) runs against local fixtures.
+Open [http://127.0.0.1:4000](http://127.0.0.1:4000). Live reporting requires outbound network access; the [offline test and evaluation suite](evaluation/README.md) (`npm test`) runs deterministically against local fixtures.
 
-## What runs without a key?
+---
 
-| Capability | Default | Optional enrichment |
+## What Runs Without a Key?
+
+| Capability | Default (100% Keyless) | Optional Enrichment (Fail-Open) |
 |---|---|---|
-| Discovery | RSS, GDELT and agency feeds including USGS, GDACS and NASA EONET | ReliefWeb with an approved app name |
-| Classification | English-language rules and structured event records | Gemini triage with source excerpts |
-| Grouping | Article deduplication, text similarity and actor-based storylines | Gemini embeddings for incident matching |
-| Location | Local gazetteer, country boundaries and named places | Google geocoding for eligible places |
-| Evaluation | Replay, classification checks, storyline metrics and scoring for older numeric forecasts | Paired comparison with recorded Gemini decisions |
+| Discovery | 12 RSS wires (ETag/cadence cached), GDELT Doc, USGS, GDACS, NASA EONET | ReliefWeb with an approved `RELIEFWEB_APPNAME` |
+| Classification | Deterministic English OSINT rules, continuous severity rubric, structured event records | Gemini structured triage (`GEMINI_API_KEY`) cached permanently in SQLite |
+| Clustering & Storylines | Stemmed IDF cosine clustering, grammatical directed-role coalition/spillover graph, civilian nationality & org filters | Gemini 256d embeddings (`GEMINI_EMBEDDING_MODEL`) & optional `relations` merge |
+| Geography | Offline 34k GeoNames city gazetteer, Natural Earth country polygons, maritime basins | Google Maps Geocoding (`GOOGLE_MAPS_API_KEY`) cached in SQLite |
+| Alerts & Forecasts | Watch-Floor Notifications (Web Audio chimes, Watchlist, Catch-Up Digest, `?sit=` deep-links) & Personal Brier Forecast Ledger | — *(100% local & keyless)* |
+| Deployment | Local Node server or Dual-Mode GitHub Pages (live WS/REST + 20m static JSON snapshot fallback) | Render / Docker live backend via `MONITOR_API_URL` |
 
-The same interface works with a live server or scheduled GitHub Pages snapshots. Check the connection badge for the last scan, provider health and classifier coverage. See [configuration and deployment](docs/operations.md) for optional keys, storage and API routes.
+Check the top-right connection badge (**`LIVE · WS`**, **`LIVE · POLL`**, or **`SNAPSHOT`**) for last scan age, provider health, and classifier coverage. See [configuration and deployment](docs/operations.md) for optional keys, storage, and API routes.
 
-## Limits and privacy
+---
 
-GAM can miss events, join unrelated reports or split a developing story. Several outlets can repeat one account. Follow the source links before relying on a claim. The [published evaluation](evaluation/README.md) uses mostly synthetic examples and measures regressions. Production accuracy remains unmeasured.
+## Limits and Privacy
 
-Review flags and forecasts stay in the current browser profile and web origin. They do not sync. Export them before clearing site data.
+GAM can miss events, group unrelated reports, or split a developing story. Multiple outlets often republish the same wire dispatch; always follow the primary source links in the Situation Dossier before relying on a claim. The [published evaluation](evaluation/README.md) measures deterministic regressions on curated fixtures and does not guarantee production precision.
 
-## Contributing and citation
+Notification preferences, Watchlist items, review flags, and Forecasts are stored strictly in your browser (`localStorage`) for the current origin. They never leave your browser — use **Export JSON** before clearing site data.
 
-See [Contributing](CONTRIBUTING.md) for tests and reporting guidelines. For research use, [cite the software](CITATION.cff) and identify the revision you used.
+## Contributing and Citation
+
+See [Contributing](CONTRIBUTING.md) for test expectations and issue guidelines. For research use, [cite the software](CITATION.cff) and note the commit revision.
 
 ## Licence
 
