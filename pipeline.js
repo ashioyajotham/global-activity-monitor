@@ -1049,15 +1049,12 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
             ? `Developing · ${supporting.length} reporting origins, location unresolved`
             : describeCorroboration(evidenceState, confidence, independent.length);
 
-        const relEntries = group.map(a => a.triage?.relations).filter(Boolean);
-        const relations = relEntries.length ? {
-            initiators: [...new Set(relEntries.flatMap(r => r.initiators || []))].sort(),
-            targets: [...new Set(relEntries.flatMap(r => r.targets || []))].sort(),
-            posture: relEntries.find(r => r.posture === 'offensive')?.posture
-                || relEntries.find(r => r.posture === 'coercive')?.posture
-                || relEntries.find(r => r.posture === 'defensive')?.posture
-                || relEntries[0].posture || 'unknown',
-        } : undefined;
+        // Preserve per-article structured relations (never union initiators/targets across distinct articles,
+        // which would create false cross-edges like US->IL when article 1 is US+IL->IR and article 2 is IR->IL).
+        const relations = group
+            .map(a => a.triage?.relations)
+            .filter(r => r && Array.isArray(r.initiators) && Array.isArray(r.targets) &&
+                !r.initiators.some(c => r.targets.includes(c)));
 
         situations.push({
             id,
@@ -1087,7 +1084,7 @@ function buildSituations(articles, previous, now, { history = {}, countryBaselin
             corroborationLabel,
             parties,
             participants: representative.participants,
-            ...(relations ? { relations } : {}),
+            ...(relations.length ? { relations } : {}),
             region: representative.location?.name || (representative.participants.length === 1
                 ? lookupCountry(representative.participants[0]).name + ' mentioned · site unverified' : 'Location unverified'),
             topArticles: group.map(a => {

@@ -650,6 +650,8 @@
     const members = related(act);
     const coreN = members.filter(a => !a.storyline?.memberRole || a.storyline.memberRole === 'core').length;
     const spillN = members.length - coreN;
+    const totalCount = story.count || members.length;
+    const hiddenUnpinned = Math.max(0, totalCount - members.filter(m => !m.visibility || m.visibility === 'active').length);
     const changes = story.previousType ? `Previously ${escapeHtml(story.previousType)} · ${escapeHtml(relativeTime(story.changedAt))} ago` : '';
     const parentLead = story.parentStoryId
       ? state.activities.find(a => a.storyline?.id === story.parentStoryId && a.id === a.storyline.leadId) ||
@@ -670,7 +672,7 @@
         ${storyKindBadge(story)}
       </div>
       <strong>Lead · ${escapeHtml(story.type)}</strong>
-      <div class="mono-muted" style="margin:2px 0 4px">${coreN} core${spillN ? ` · ${spillN} spillover` : ''} · ${escapeHtml(story.reason)} · ${escapeHtml(relativeTime(story.changedAt || story.since))} ago</div>
+      <div class="mono-muted" style="margin:2px 0 4px">${coreN} core${spillN ? ` · ${spillN} spillover` : ''}${hiddenUnpinned ? ` (${hiddenUnpinned} unpinned)` : ''} · ${escapeHtml(story.reason)} · ${escapeHtml(relativeTime(story.changedAt || story.since))} ago</div>
       ${changes ? `<div>${changes}</div>` : ''}
       ${story.pending ? `<div>Watching · ${escapeHtml(story.pending)}</div>` : ''}
       ${parentLead ? `<button type="button" class="story-rel-link" data-jump-sit="${escapeHtml(parentLead.id)}">↑ Parent Theater: ${escapeHtml(story.parentStoryLabel || parentLead.storyline?.label || 'Parent')}</button>` : ''}
@@ -753,12 +755,13 @@
       const parentLine = story?.parentStoryLabel
         ? `<div class="story-parent-note">Split from ${escapeHtml(story.parentStoryLabel)}</div>`
         : '';
+      const hiddenInOtherQueues = story && story.count > members.length ? story.count - members.length : 0;
       const metaExtra = mode === 'story' && story
-        ? `<span class="story-breakdown-pill">${coreN} core${spillN ? ` · ${spillN} spillover` : ''}</span>`
+        ? `<span class="story-breakdown-pill">${coreN} core${spillN ? ` · ${spillN} spillover` : ''}${hiddenInOtherQueues ? ` (+${hiddenInOtherQueues} unpinned)` : ''}</span>`
         : mode === 'country' && topics && topics.length > 1
-          ? `<span class="story-breakdown-pill">${topics.length} distinct topics · ${members.length} reports</span>`
+          ? `<span class="story-breakdown-pill">${topics.length} topics · ${members.length} reports</span>`
           : mode === 'incident' && act.storyline
-            ? `<span class="story-link-tag" data-open-story="${escapeHtml(act.id)}">↗ ${escapeHtml(act.storyline.label)}</span>`
+            ? `<span class="story-link-tag" role="button" tabindex="0" data-open-story="${escapeHtml(act.id)}" aria-label="Open storyline ${escapeHtml(act.storyline.label)}">↗ ${escapeHtml(act.storyline.label)}</span>`
             : '';
 
       const childrenSummary = mode === 'story'
@@ -1515,6 +1518,16 @@
     }
     const card = e.target.closest('[data-sit]');
     if (card) selectSituation(card.getAttribute('data-sit'), { focusMap: true });
+  });
+
+  el.situationList.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const openStory = e.target.closest('[data-open-story]');
+    if (!openStory) return;
+    e.preventDefault();
+    e.stopPropagation();
+    viewMode.value = 'story';
+    selectSituation(openStory.getAttribute('data-open-story'), { focusMap: true });
   });
 
   el.theaterBar.addEventListener('click', e => {

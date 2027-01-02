@@ -334,3 +334,51 @@ test('UI Storylines view excludes standalone noise, renders spillover sub-theate
     const countryCards = ctx.groupCards(items);
     assert.equal(countryCards.length, 3);
 });
+
+test('noisy Gemini relations never over-merge non-belligerents or separate bilateral conflicts into a kinetic coalition', () => {
+    const rows = [
+        {
+            id: 'a1', type: 'Armed Conflict', headline: 'US-Israel strikes target Fordow in Iran',
+            locationKey: 'IR:Fordow', participants: ['US', 'IL', 'IR'], score: 8.5, newestEvidenceAt: now,
+            // Multi-article blur where IR appeared in both initiators and targets
+            relations: [
+                { initiators: ['IL', 'US'], targets: ['IR'], posture: 'offensive' },
+                { initiators: ['IL', 'IR', 'US'], targets: ['IL', 'IR'], posture: 'offensive' },
+            ],
+        },
+        {
+            id: 'a2', type: 'Geopolitical Tension', headline: 'Trump reportedly meets with aides to discuss options for new strikes on Iran',
+            locationKey: 'IR:Tehran', participants: ['IR'], parties: ['United States', 'United Kingdom', 'Israel', 'Iran'],
+            score: 3.5, newestEvidenceAt: now,
+            // Diplomatic/review article where Gemini over-attributed GB as coercive initiator
+            relations: [{ initiators: ['GB', 'IL', 'US'], targets: ['IR'], posture: 'coercive' }],
+        },
+        {
+            id: 'a3', type: 'Armed Conflict', headline: 'Cuba shows strike damage as U.S. intelligence offers cautious assessment',
+            locationKey: 'CU:Havana', participants: ['CU', 'US'], score: 6.5, newestEvidenceAt: now,
+            relations: [{ initiators: ['US'], targets: ['CU'], posture: 'offensive' }],
+        },
+        {
+            id: 'a4', type: 'Geopolitical Tension', headline: 'Cuba marks revolution anniversary amid questions over US strikes',
+            locationKey: 'CU:Havana', participants: ['CU', 'US'], score: 4.0, newestEvidenceAt: now,
+            relations: [{ initiators: ['CU', 'US'], targets: ['CU', 'US'], posture: 'offensive' }],
+        },
+        {
+            id: 'a5', type: 'Armed Conflict', headline: 'IRGC says Israel ministry of defence, US bases in Qatar and UAE targeted',
+            locationKey: 'AE:Dubai', participants: ['IL', 'US', 'QA', 'AE'], parties: ['IRGC', 'Iran', 'Israel', 'United States', 'Qatar', 'United Arab Emirates'],
+            score: 7.0, newestEvidenceAt: now,
+            relations: [{ initiators: ['IR'], targets: ['AE', 'IL', 'QA', 'US'], posture: 'offensive' }],
+        },
+    ];
+    attachStorylines(rows, [], now);
+    // Core coalition must stay strictly 3 countries (IL, IR, US) — never absorbing GB, CU, or AE!
+    assert.equal(rows[0].storyline.key, 'coalition/IL/IR/US');
+    assert.equal(rows[0].storyline.label, 'Israel · Iran · United States');
+    assert.equal(rows[1].storyline.key, 'coalition/IL/IR/US');
+    // Cuba must stay its own independent bilateral storyline
+    assert.equal(rows[2].storyline.key, 'security/CU/US');
+    assert.equal(rows[3].storyline.key, 'security/CU/US');
+    // UAE/Qatar targeted by IR attaches as spillover under coalition/IL/IR/US, not as coalition core country
+    assert.equal(rows[4].storyline.key, 'coalition/IL/IR/US');
+    assert.equal(rows[4].storyline.memberRole, 'spillover');
+});

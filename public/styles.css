@@ -1070,7 +1070,8 @@ a { color: inherit; text-decoration: none; }
 #forecastDialog a { color: var(--snap); }
 
 .story-controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--text-2); font: 11px var(--font-mono); }
-.story-controls select { background: var(--bg-card); color: var(--text-1); border: 1px solid var(--border-strong); padding: 4px 7px; border-radius: 4px; font: inherit; }
+.story-controls select { background: var(--bg-card); color: var(--text-1); border: 1px solid var(--border-strong); padding: 4px 7px; border-radius: 4px; font: inherit; flex-shrink: 0; }
+#storyCount { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; font-size: 10.5px; }
 .standalone-banner {
   display: flex;
   align-items: center;

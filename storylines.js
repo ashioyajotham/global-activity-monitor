@@ -196,12 +196,23 @@ function extractDirectedRoles(s) {
         }
     }
 
-    // Optional Gemini enrichment merge (strictly additive; keyless path above is complete without it)
-    if (s.relations && typeof s.relations === 'object') {
-        const gInit = uniqueCodes((s.relations.initiators || []).filter(c => /^[A-Z]{2}$/.test(c)));
-        const gTgt = uniqueCodes((s.relations.targets || []).filter(c => /^[A-Z]{2}$/.test(c)));
-        const gPosture = ['offensive', 'coercive', 'defensive', 'diplomatic', 'spillover'].includes(s.relations.posture)
-            ? s.relations.posture : 'unknown';
+    // Optional Gemini enrichment merge (strictly additive; keyless path above is complete without it).
+    // Supports either a single relation object or an array of per-article relations; rejects overlapping
+    // initiator/target blurs and prevents non-security/review articles from forging kinetic offensive edges.
+    const relList = Array.isArray(s.relations) ? s.relations : (s.relations && typeof s.relations === 'object' ? [s.relations] : []);
+    const allowKinetic = security.has(s.type) && !['review', 'warning'].includes(eventDev);
+    const titleCountrySet = new Set(extractCountries(title).filter(c => !c.isMaritime).map(c => c.code));
+    for (const rel of relList) {
+        if (!rel || typeof rel !== 'object') continue;
+        const gInit = uniqueCodes((rel.initiators || []).filter(c => /^[A-Z]{2}$/.test(c)));
+        const gTgt = uniqueCodes((rel.targets || []).filter(c => /^[A-Z]{2}$/.test(c)));
+        // Reject multi-clause blurs where the same state appears as both initiator and target
+        if (gInit.some(c => gTgt.includes(c))) continue;
+        let gPosture = ['offensive', 'coercive', 'defensive', 'diplomatic', 'spillover'].includes(rel.posture)
+            ? rel.posture : 'unknown';
+        // Never allow a review/warning/statecraft headline to inject a kinetic offensive edge
+        if (gPosture === 'offensive' && !allowKinetic) gPosture = 'diplomatic';
+        if (gPosture === 'coercive' && ['review', 'warning'].includes(eventDev)) gPosture = 'diplomatic';
         if (gPosture !== 'unknown') postures.add(gPosture);
         for (const u of gInit) allInitiators.add(u);
         for (const v of gTgt) allTargets.add(v);
@@ -214,8 +225,22 @@ function extractDirectedRoles(s) {
                     }
                 }
             }
-            if (gInit.length >= 2 && gTgt.length >= 1) {
-                coBelligerentSets.push({ belligerents: [...gInit].sort(), targets: [...gTgt].sort(), posture: gPosture });
+            // Only let Gemini propose a joint co-belligerent set when either:
+            // - the keyless parser had no co-belligerent set yet AND the countries are grounded (not unmentioned bystanders),
+            // - and for kinetic coalitions, only on actual security/offensive events (never Geopolitical Tension/reviews).
+            const groundedInit = titleCountrySet.size >= 2
+                ? gInit.filter(c => titleCountrySet.has(c))
+                : gInit;
+            const groundedTgt = titleCountrySet.size >= 2
+                ? gTgt.filter(c => titleCountrySet.has(c))
+                : gTgt;
+            if (groundedInit.length >= 2 && groundedTgt.length >= 1 && (gPosture === 'coercive' || allowKinetic)) {
+                coBelligerentSets.push({
+                    belligerents: [...groundedInit].sort(),
+                    targets: [...groundedTgt].sort(),
+                    posture: gPosture,
+                    domain: dom,
+                });
             }
         }
     }
@@ -269,10 +294,15 @@ function analyzeIncident(s) {
     const rawActors = extractActors(s.participants ? title : [title, ...(s.parties || [])].join(' '));
     const nonStateActors = rawActors.filter(a => !STATE_ARMED_BRANCHES.has(a));
     const roles = eligible ? extractDirectedRoles(s) : { initiators: [], targets: [], posture: 'unknown', edges: [], coBelligerentSets: [] };
-    // Include optional Gemini relation country codes into active set only when present
-    if (s.relations) {
-        for (const c of [...(s.relations.initiators || []), ...(s.relations.targets || [])]) {
-            if (/^[A-Z]{2}$/.test(c) && lookupCountry(c)) codes.add(c);
+    // Include optional Gemini relation country codes into active set only when valid & non-overlapping
+    const relEntries = Array.isArray(s.relations) ? s.relations : (s.relations && typeof s.relations === 'object' ? [s.relations] : []);
+    for (const rel of relEntries) {
+        if (!rel || typeof rel !== 'object') continue;
+        const rInit = (rel.initiators || []).filter(c => /^[A-Z]{2}$/.test(c) && lookupCountry(c));
+        const rTgt = (rel.targets || []).filter(c => /^[A-Z]{2}$/.test(c) && lookupCountry(c));
+        if (rInit.some(c => rTgt.includes(c))) continue;
+        if (codes.size === 0) {
+            for (const c of [...rInit, ...rTgt]) codes.add(c);
         }
     }
 
@@ -337,59 +367,74 @@ function attachStorylines(items, previous, now) {
         for (const js of a.roles.coBelligerentSets) jointSets.push(js);
     }
 
-    // Connected components of explicitly co-belligerent states (must co-occur as joint initiators
-    // against a common target, and not be attacking each other).
-    const coAdj = new Map();
-    const addCoEdge = (u, v) => {
-        if (u === v || hostilePair.has(u + '->' + v) || hostilePair.has(v + '->' + u)) return;
-        if (!coAdj.has(u)) coAdj.set(u, new Set());
-        if (!coAdj.has(v)) coAdj.set(v, new Set());
-        coAdj.get(u).add(v);
-        coAdj.get(v).add(u);
-    };
-    for (const js of jointSets) {
-        for (let i = 0; i < js.belligerents.length; i++) {
-            for (let j = i + 1; j < js.belligerents.length; j++) {
-                addCoEdge(js.belligerents[i], js.belligerents[j]);
-            }
-        }
-    }
-
+    // Connected components of explicitly co-belligerent states, separated by domain ('kinetic' vs 'coercive')
+    // so a diplomatic/coercive tension mention (e.g. UK-US diplomatic call) never absorbs a non-belligerent
+    // bystander into an active kinetic war coalition, and a single state's separate bilateral conflict (e.g. US-Cuba)
+    // never merges transitively into a multilateral coalition.
     const coalitions = [];
-    const visitedCo = new Set();
-    for (const node of [...coAdj.keys()].sort()) {
-        if (visitedCo.has(node)) continue;
-        const comp = [];
-        const queue = [node];
-        visitedCo.add(node);
-        while (queue.length) {
-            const cur = queue.shift();
-            comp.push(cur);
-            for (const nxt of [...(coAdj.get(cur) || [])].sort()) {
-                if (!visitedCo.has(nxt)) { visitedCo.add(nxt); queue.push(nxt); }
+    const kineticCoreCountries = new Set();
+
+    for (const domain of ['kinetic', 'coercive']) {
+        const domainSets = jointSets.filter(js => (js.domain || (js.posture === 'offensive' ? 'kinetic' : 'coercive')) === domain);
+        if (!domainSets.length) continue;
+
+        const coAdj = new Map();
+        const addCoEdge = (u, v) => {
+            if (u === v || hostilePair.has(u + '->' + v) || hostilePair.has(v + '->' + u)) return;
+            if (!coAdj.has(u)) coAdj.set(u, new Set());
+            if (!coAdj.has(v)) coAdj.set(v, new Set());
+            coAdj.get(u).add(v);
+            coAdj.get(v).add(u);
+        };
+        for (const js of domainSets) {
+            for (let i = 0; i < js.belligerents.length; i++) {
+                for (let j = i + 1; j < js.belligerents.length; j++) {
+                    addCoEdge(js.belligerents[i], js.belligerents[j]);
+                }
             }
         }
-        if (comp.length < 2) continue;
-        const bloc = new Set(comp);
-        const opponents = new Set();
-        for (const js of jointSets) {
-            if (js.belligerents.some(b => bloc.has(b))) {
-                for (const t of js.targets) if (!bloc.has(t)) opponents.add(t);
+
+        const visitedCo = new Set();
+        for (const node of [...coAdj.keys()].sort()) {
+            if (visitedCo.has(node)) continue;
+            const comp = [];
+            const queue = [node];
+            visitedCo.add(node);
+            while (queue.length) {
+                const cur = queue.shift();
+                comp.push(cur);
+                for (const nxt of [...(coAdj.get(cur) || [])].sort()) {
+                    if (!visitedCo.has(nxt)) { visitedCo.add(nxt); queue.push(nxt); }
+                }
             }
+            if (comp.length < 2) continue;
+            const bloc = new Set(comp);
+            const opponents = new Set();
+            // Require AT LEAST 2 members of `bloc` acting jointly on the incident before adding its target to `opponents`
+            for (const js of domainSets) {
+                const jointCount = js.belligerents.filter(b => bloc.has(b)).length;
+                if (jointCount >= 2) {
+                    for (const t of js.targets) if (!bloc.has(t)) opponents.add(t);
+                }
+            }
+            if (!opponents.size) continue;
+            const core = [...new Set([...bloc, ...opponents])].sort();
+            // Don't create a duplicate coercive coalition overlapping an already-established kinetic coalition
+            if (domain === 'coercive' && core.filter(c => kineticCoreCountries.has(c)).length >= 2) continue;
+            const label = canonicalLabel(core);
+            if (!label) continue;
+            if (domain === 'kinetic') for (const c of core) kineticCoreCountries.add(c);
+            coalitions.push({
+                key: 'coalition/' + core.join('/'),
+                label,
+                countries: core,
+                coreSet: new Set(core),
+                belligerents: new Set([...bloc].sort()),
+                opponents: new Set([...opponents].sort()),
+                domain,
+                kind: 'coalition',
+            });
         }
-        if (!opponents.size) continue;
-        const core = [...new Set([...bloc, ...opponents])].sort();
-        const label = canonicalLabel(core);
-        if (!label) continue;
-        coalitions.push({
-            key: 'coalition/' + core.join('/'),
-            label,
-            countries: core,
-            coreSet: new Set(core),
-            belligerents: new Set([...bloc].sort()),
-            opponents: new Set([...opponents].sort()),
-            kind: 'coalition',
-        });
     }
 
     // Helper: check if state X launched an offensive or coercive retaliation against any member of `coreSet`
@@ -551,10 +596,11 @@ function attachStorylines(items, previous, now) {
                     }
                 }
                 const hasCoreAction = a.roles.edges.some(e => st.coreSet.has(e.from) && st.coreSet.has(e.to));
+                const venueInCore = !a.theater || st.coreSet.has(a.theater.code);
                 const subTheater = ext.map(c => lookupCountry(c)?.name).filter(Boolean).join(' · ') || null;
                 assignments[i] = {
                     key: st.key, label: st.label, countries: st.countries, kind: st.kind,
-                    memberRole: hasCoreAction ? 'core' : (a.roles.posture === 'diplomatic' ? 'diplomatic' : 'spillover'),
+                    memberRole: (hasCoreAction && venueInCore) ? 'core' : (a.roles.posture === 'diplomatic' ? 'diplomatic' : 'spillover'),
                     subTheater,
                     parentStoryKey: st.parentStoryKey || null,
                 };
@@ -619,11 +665,14 @@ function attachStorylines(items, previous, now) {
                 .sort((x, y) => y.overlap - x.overlap);
             if (hintMatches.length === 1 || (hintMatches.length > 1 && hintMatches[0].overlap > hintMatches[1].overlap)) {
                 const k = hintMatches[0].k;
-                const isCore = !c || k.coreSet.has(c);
+                const extDiplomat = (a.roles.posture === 'diplomatic' || a.s.type === 'Diplomacy')
+                    ? a.roles.initiators.find(x => !k.coreSet.has(x)) : null;
+                const isCore = (!c || k.coreSet.has(c)) && !extDiplomat;
+                const subCode = extDiplomat || (!k.coreSet.has(c) ? c : null);
                 assignments[i] = {
                     key: k.key, label: k.label, countries: k.countries, kind: 'coalition',
                     memberRole: isCore ? 'core' : (a.roles.posture === 'diplomatic' || statecraft.has(a.s.type) ? 'diplomatic' : 'spillover'),
-                    subTheater: isCore ? null : (lookupCountry(c)?.name || null),
+                    subTheater: isCore ? null : (lookupCountry(subCode)?.name || null),
                     parentStoryKey: null,
                 };
                 continue;
@@ -634,9 +683,13 @@ function attachStorylines(items, previous, now) {
                 const activeInC = activeInterstateStories.filter(st => st.coreSet.has(c));
                 if (activeInC.length === 1 && activeInC[0].kind === 'coalition' && activeInC[0].opponents.has(c)) {
                     const k = activeInC[0];
+                    const extDiplomat = (a.roles.posture === 'diplomatic' || a.s.type === 'Diplomacy')
+                        ? a.roles.initiators.find(x => !k.coreSet.has(x)) : null;
                     assignments[i] = {
                         key: k.key, label: k.label, countries: k.countries, kind: 'coalition',
-                        memberRole: 'core', subTheater: null, parentStoryKey: null,
+                        memberRole: extDiplomat ? 'diplomatic' : 'core',
+                        subTheater: extDiplomat ? (lookupCountry(extDiplomat)?.name || null) : null,
+                        parentStoryKey: null,
                     };
                 }
             }
